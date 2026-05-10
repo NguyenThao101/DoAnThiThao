@@ -1,7 +1,6 @@
 import 'dart:typed_data';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
@@ -17,12 +16,14 @@ class CreatePostPage extends StatefulWidget {
   final String? initialRestaurantName;
   final String? initialAddress;
   final String? initialRating;
+  final Map<String, dynamic>? editingPost;
 
   const CreatePostPage({
     super.key,
     this.initialRestaurantName,
     this.initialAddress,
     this.initialRating,
+    this.editingPost,
   });
 
   @override
@@ -51,6 +52,8 @@ class _CreatePostPageState extends State<CreatePostPage> {
   double? _selectedLat;
   double? _selectedLng;
 
+  bool get _isEditing => widget.editingPost != null;
+
   @override
   void dispose() {
     // _userIdController.dispose();
@@ -67,10 +70,67 @@ class _CreatePostPageState extends State<CreatePostPage> {
   @override
   void initState() {
     super.initState();
-    _restaurantController.text = widget.initialRestaurantName ?? '';
-    _addressController.text = widget.initialAddress ?? '';
-    _ratingController.text = _normalizeInitialRating(widget.initialRating);
+    final editingPost = widget.editingPost;
+    _restaurantController.text = editingPost?['restaurant_name']?.toString() ?? widget.initialRestaurantName ?? '';
+    _addressController.text = editingPost?['address']?.toString() ?? widget.initialAddress ?? '';
+    _foodController.text = editingPost?['food_name']?.toString() ?? '';
+    _ratingController.text = _normalizeInitialRating(editingPost?['rating']?.toString() ?? widget.initialRating);
+    _priceController.text = editingPost?['price']?.toString() ?? '';
+    _contentController.text = editingPost?['content']?.toString() ?? '';
+    _selectedLat = _toDouble(editingPost?['lat']);
+    _selectedLng = _toDouble(editingPost?['lng']);
+    _uploadedPaths = _extractImageUrls(editingPost?['image']);
     _initApi();
+  }
+
+  double? _toDouble(dynamic value) {
+    if (value == null) return null;
+    if (value is num) return value.toDouble();
+    return double.tryParse(value.toString());
+  }
+
+  List<String> _extractImageUrls(dynamic rawImage) {
+    if (rawImage == null) return [];
+    if (rawImage is List) {
+      return rawImage.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+    }
+    final raw = rawImage.toString().trim();
+    if (raw.isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+      }
+      if (decoded is String && decoded.trim().isNotEmpty) {
+        return [decoded.trim()];
+      }
+    } catch (_) {}
+    if (raw.startsWith('[') && raw.endsWith(']')) {
+      final inner = raw.substring(1, raw.length - 1).trim();
+      if (inner.isNotEmpty) {
+        return inner
+            .split(',')
+            .map((e) {
+              var value = e.trim();
+              if ((value.startsWith('"') && value.endsWith('"')) ||
+                  (value.startsWith("'") && value.endsWith("'"))) {
+                value = value.substring(1, value.length - 1);
+              }
+              return value.trim();
+            })
+            .where((e) => e.isNotEmpty)
+            .toList();
+      }
+    }
+    return raw.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+  }
+
+  String _displayImageUrl(String image) {
+    final value = image.trim();
+    if (value.isEmpty) return '';
+    if (value.startsWith('http')) return value;
+    if (value.startsWith('/')) return '${_api.baseUrl}$value';
+    return '${_api.baseUrl}/$value';
   }
 
   String _normalizeInitialRating(String? raw) {
@@ -209,10 +269,8 @@ class _CreatePostPageState extends State<CreatePostPage> {
     try {
       for (var pickedBytes in _pickedImages) {
         final path = await _api.uploadImage(bytes: pickedBytes, filename: _imageController.text.isNotEmpty ? _imageController.text : 'upload.jpg');
-        // If server returned a relative path (e.g. /uploads/...), convert to absolute URL for the client
-        final full = path.startsWith('http') ? path : (_api.baseUrl + path);
         setState(() {
-          _uploadedPaths.add(full);
+          _uploadedPaths.add(path.trim());
         });
       }
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ảnh đã được tải lên')));
@@ -253,23 +311,50 @@ class _CreatePostPageState extends State<CreatePostPage> {
         imagePaths = _imageController.text.trim().split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
       }
 
-      final id = await _api.createPost(
-        userId: userId,
-        restaurantName: _restaurantController.text.trim(),
-        foodName: _foodController.text.trim(),
-        rating: int.tryParse(_ratingController.text.trim()),
-        content: _contentController.text.trim(),
-        images: imagePaths,
-        price: _priceController.text.trim().isNotEmpty ? _priceController.text.trim() : null,
-        address: _addressController.text.trim().isNotEmpty ? _addressController.text.trim() : null,
-        lat: _selectedLat,
-        lng: _selectedLng,
-      );
+      final restaurantName = _restaurantController.text.trim();
+      final foodName = _foodController.text.trim();
+      final rating = int.tryParse(_ratingController.text.trim());
+      final content = _contentController.text.trim();
+      final price = _priceController.text.trim().isNotEmpty ? _priceController.text.trim() : null;
+      final address = _addressController.text.trim().isNotEmpty ? _addressController.text.trim() : null;
 
-      setState(() => _isLoading = false);
-
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Đăng bài thành công (id: $id)')));
-      Navigator.of(context).pop();
+      if (_isEditing) {
+        final postId = int.tryParse(widget.editingPost?['id']?.toString() ?? '');
+        if (postId == null) {
+          throw Exception('Thiếu id bài viết để cập nhật');
+        }
+        await _api.updatePost(
+          postId: postId,
+          userId: userId,
+          restaurantName: restaurantName,
+          foodName: foodName,
+          rating: rating,
+          content: content,
+          images: imagePaths,
+          price: price,
+          address: address,
+          lat: _selectedLat,
+          lng: _selectedLng,
+        );
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã cập nhật bài viết')));
+      } else {
+        final id = await _api.createPost(
+          userId: userId,
+          restaurantName: restaurantName,
+          foodName: foodName,
+          rating: rating,
+          content: content,
+          images: imagePaths,
+          price: price,
+          address: address,
+          lat: _selectedLat,
+          lng: _selectedLng,
+        );
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Đăng bài thành công (id: $id)')));
+      }
+      Navigator.of(context).pop(true);
     } catch (e) {
       setState(() => _isLoading = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Lỗi: $e')));
@@ -281,7 +366,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Tạo bài đăng')),
+      appBar: AppBar(title: Text(_isEditing ? 'Sửa bài đăng' : 'Tạo bài đăng')),
       backgroundColor: colorScheme.surfaceContainerLowest,
       body: SafeArea(
         child: Form(
@@ -309,9 +394,9 @@ class _CreatePostPageState extends State<CreatePostPage> {
                         child: Icon(Icons.edit_note_rounded, color: colorScheme.primary),
                       ),
                       const SizedBox(width: 10),
-                      const Expanded(
+                      Expanded(
                         child: Text(
-                          'Chia sẻ trải nghiệm món ăn của bạn',
+                          _isEditing ? 'Cập nhật bài viết của bạn' : 'Chia sẻ trải nghiệm món ăn của bạn',
                           style: TextStyle(fontWeight: FontWeight.w700),
                         ),
                       ),
@@ -496,6 +581,55 @@ class _CreatePostPageState extends State<CreatePostPage> {
                               ],
                             ),
                           ),
+                        if (_uploadedPaths.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (int i = 0; i < _uploadedPaths.length; i++)
+                                Stack(
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: Image.network(
+                                        _displayImageUrl(_uploadedPaths[i]),
+                                        width: 100,
+                                        height: 100,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) => Container(
+                                          width: 100,
+                                          height: 100,
+                                          color: Colors.grey.shade200,
+                                          alignment: Alignment.center,
+                                          child: const Icon(Icons.broken_image_outlined),
+                                        ),
+                                      ),
+                                    ),
+                                    Positioned(
+                                      top: 4,
+                                      right: 4,
+                                      child: InkWell(
+                                        onTap: () {
+                                          setState(() {
+                                            _uploadedPaths.removeAt(i);
+                                          });
+                                        },
+                                        child: Container(
+                                          decoration: const BoxDecoration(
+                                            color: Colors.black54,
+                                            shape: BoxShape.circle,
+                                          ),
+                                          padding: const EdgeInsets.all(2),
+                                          child: const Icon(Icons.close, color: Colors.white, size: 16),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -508,7 +642,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
                     style: ElevatedButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
                     child: _isLoading
                         ? const SizedBox(height: 16, width: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                        : const Text('Đăng bài'),
+                        : Text(_isEditing ? 'Lưu thay đổi' : 'Đăng bài'),
                   ),
                 ),
               ],

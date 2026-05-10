@@ -332,9 +332,44 @@ class _HomePageState extends State<HomePage> {
 
   String _normalizeImageUrl(String image) {
     if (image.isEmpty) return '';
-    if (image.startsWith('http')) return image;
-    if (image.startsWith('/')) return api.baseUrl + image;
-    return api.baseUrl + '/' + image;
+    final s = image.trim();
+    if (s.startsWith('[') && s.endsWith(']')) {
+      final inner = s.substring(1, s.length - 1).trim();
+      var value = inner;
+      if ((value.startsWith('"') && value.endsWith('"')) ||
+          (value.startsWith("'") && value.endsWith("'"))) {
+        value = value.substring(1, value.length - 1);
+      }
+      if (value.startsWith('http')) return value;
+    }
+    if (s.startsWith('http')) return s;
+    if (s.startsWith('/')) return api.baseUrl + s;
+    return '${api.baseUrl}/$s';
+  }
+
+  List<String> _parseImageUrls(dynamic rawImage) {
+    if (rawImage == null) return [];
+    if (rawImage is List) {
+      return rawImage.map((s) => _normalizeImageUrl(s.toString())).where((s) => s.isNotEmpty).toList();
+    }
+
+    final image = rawImage.toString();
+    if (image.trim().isEmpty) return [];
+    try {
+      final decoded = json.decode(image);
+      if (decoded is List) {
+        return decoded.map((s) => _normalizeImageUrl(s.toString())).where((s) => s.isNotEmpty).toList();
+      } else if (decoded is String) {
+        final url = _normalizeImageUrl(decoded);
+        return url.isEmpty ? [] : [url];
+      }
+    } catch (_) {}
+
+    if (image.contains(',')) {
+      return image.split(',').map((s) => _normalizeImageUrl(s.trim())).where((s) => s.isNotEmpty).toList();
+    }
+    final url = _normalizeImageUrl(image);
+    return url.isEmpty ? [] : [url];
   }
 
   Widget _buildPostCard(Map<String, dynamic> p) {
@@ -343,7 +378,7 @@ class _HomePageState extends State<HomePage> {
     final food = (p['food_name'] ?? '').toString();
     final rating = p['rating']?.toString() ?? '';
     final content = (p['content'] ?? '').toString();
-    final image = (p['image'] ?? '').toString();
+    final rawImage = p['image'];
     final created = (p['created_at'] ?? '').toString();
     final pid = p['id'] != null ? int.tryParse(p['id'].toString()) ?? 0 : 0;
     final address = (p['address'] ?? '').toString();
@@ -360,25 +395,7 @@ class _HomePageState extends State<HomePage> {
     final likeCount = _likeCounts[pid] ?? 0;
     final colorScheme = Theme.of(context).colorScheme;
 
-    // Parse images
-    List<String> imageUrls = [];
-    try {
-      final decoded = json.decode(image);
-      if (decoded is List) {
-        imageUrls = decoded.map((s) => _normalizeImageUrl(s.toString())).toList();
-      } else if (decoded is String) {
-        imageUrls = [_normalizeImageUrl(decoded)];
-      } else {
-        imageUrls = [_normalizeImageUrl(image)];
-      }
-    } catch (e) {
-      // fallback to old parsing
-      if (image.contains(',')) {
-        imageUrls = image.split(',').map((s) => _normalizeImageUrl(s.trim())).toList();
-      } else {
-        imageUrls = [_normalizeImageUrl(image)];
-      }
-    }
+    final imageUrls = _parseImageUrls(rawImage);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
@@ -409,7 +426,16 @@ class _HomePageState extends State<HomePage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(author, style: const TextStyle(fontWeight: FontWeight.w700)),
+                        GestureDetector(
+                          onTap: () {
+                            final authorId = int.tryParse(p['user_id']?.toString() ?? '');
+                            if (authorId == null) return;
+                            Navigator.of(context).push(
+                              MaterialPageRoute(builder: (_) => ProfilePage(viewedUserId: authorId)),
+                            );
+                          },
+                          child: Text(author, style: const TextStyle(fontWeight: FontWeight.w700)),
+                        ),
                         const SizedBox(height: 2),
                         Text(created, style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
                       ],

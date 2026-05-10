@@ -8,12 +8,17 @@ import 'package:url_launcher/url_launcher.dart';
 import 'api_service.dart';
 import 'admin_page.dart';
 import 'comments_page.dart';
+import 'create_post_page.dart';
 import 'login_page.dart';
 import 'src/event_bus.dart';
 import 'src/prefs_stub.dart' if (dart.library.html) 'src/prefs_web.dart' as prefs;
 import 'src/file_picker_stub.dart' if (dart.library.html) 'src/file_picker_web.dart' as platform_picker;
 
 class ProfilePage extends StatefulWidget {
+  final int? viewedUserId;
+
+  const ProfilePage({super.key, this.viewedUserId});
+
   @override
   _ProfilePageState createState() => _ProfilePageState();
 }
@@ -42,6 +47,9 @@ class _ProfilePageState extends State<ProfilePage> {
   final Set<int> _commentsFetched = {};
   bool _loadingComments = false;
 
+  bool get _isViewingOtherUser => widget.viewedUserId != null;
+  bool get _canEditOwnProfile => !_isViewingOtherUser;
+
   @override
   void initState() {
     super.initState();
@@ -50,7 +58,45 @@ class _ProfilePageState extends State<ProfilePage> {
 
   Future<void> _initApi() async {
     _api = await ApiService.getInstance();
-    _loadUser();
+    if (_isViewingOtherUser) {
+      _loadViewedUser();
+    } else {
+      _loadUser();
+    }
+  }
+
+  Future<void> _loadViewedUser() async {
+    try {
+      final users = await _api.getUsers();
+      Map<String, dynamic>? found;
+      for (final u in users) {
+        if ((u['id']?.toString() ?? '') == widget.viewedUserId.toString()) {
+          found = Map<String, dynamic>.from(u as Map);
+          break;
+        }
+      }
+
+      if (found == null) {
+        setState(() => _postsFuture = Future.value([]));
+        return;
+      }
+
+      final avatar = found['avatar']?.toString();
+      setState(() {
+        _user = found;
+        _userId = int.tryParse(found?['id']?.toString() ?? '');
+        _name = found?['name']?.toString();
+        _email = found?['email']?.toString();
+        _avatarUrl = avatar == null || avatar.isEmpty
+            ? null
+            : (avatar.startsWith('http')
+                ? avatar
+                : (avatar.startsWith('/') ? '${_api.baseUrl}$avatar' : '${_api.baseUrl}/$avatar'));
+        _postsFuture = _loadUserPosts();
+      });
+    } catch (_) {
+      setState(() => _postsFuture = Future.value([]));
+    }
   }
 
   Future<void> _deletePost(int postId) async {
@@ -111,6 +157,7 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _changeAvatar() async {
+    if (!_canEditOwnProfile) return;
     try {
       final res = await platform_picker.pickImageBytes();
       if (res == null) return;
@@ -318,6 +365,26 @@ class _ProfilePageState extends State<ProfilePage> {
     _fetchCommentsForPosts([{'id': postId}]);
   }
 
+  Future<void> _editPost(Map<String, dynamic> post) async {
+    if (_userId == null) return;
+    final ownerId = int.tryParse(post['user_id']?.toString() ?? '');
+    if (ownerId == null || ownerId != _userId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Bạn chỉ có thể sửa bài viết của chính mình')),
+      );
+      return;
+    }
+
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => CreatePostPage(editingPost: post)),
+    );
+
+    if (changed == true) {
+      _refreshPosts();
+      emitEvent('posts_changed');
+    }
+  }
+
   Future<void> _showImageFull(String imageUrl) async {
     await showDialog(context: context, builder: (_) {
       return Dialog(
@@ -329,6 +396,7 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _saveUserInfo({String? name, String? dob}) async {
+    if (!_canEditOwnProfile) return;
     if (_userId == null) return;
     try {
       final ok = await _api.updateUserInfo(userId: _userId!, name: name, dob: dob);
@@ -407,6 +475,7 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _logout() async {
+    if (!_canEditOwnProfile) return;
     final confirmed = await showDialog<bool>(context: context, builder: (c) {
       return AlertDialog(
         title: Text('Xác nhận'),
@@ -436,9 +505,44 @@ class _ProfilePageState extends State<ProfilePage> {
 
   String _normalizeImageUrl(String image) {
     if (image.isEmpty) return '';
-    if (image.startsWith('http')) return image;
-    if (image.startsWith('/')) return _api.baseUrl + image;
-    return _api.baseUrl + '/' + image;
+    final s = image.trim();
+    if (s.startsWith('[') && s.endsWith(']')) {
+      final inner = s.substring(1, s.length - 1).trim();
+      var value = inner;
+      if ((value.startsWith('"') && value.endsWith('"')) ||
+          (value.startsWith("'") && value.endsWith("'"))) {
+        value = value.substring(1, value.length - 1);
+      }
+      if (value.startsWith('http')) return value;
+    }
+    if (s.startsWith('http')) return s;
+    if (s.startsWith('/')) return _api.baseUrl + s;
+    return '${_api.baseUrl}/$s';
+  }
+
+  List<String> _parseImageUrls(dynamic rawImage) {
+    if (rawImage == null) return [];
+    if (rawImage is List) {
+      return rawImage.map((s) => _normalizeImageUrl(s.toString())).where((s) => s.isNotEmpty).toList();
+    }
+
+    final image = rawImage.toString();
+    if (image.trim().isEmpty) return [];
+    try {
+      final decoded = json.decode(image);
+      if (decoded is List) {
+        return decoded.map((s) => _normalizeImageUrl(s.toString())).where((s) => s.isNotEmpty).toList();
+      } else if (decoded is String) {
+        final url = _normalizeImageUrl(decoded);
+        return url.isEmpty ? [] : [url];
+      }
+    } catch (_) {}
+
+    if (image.contains(',')) {
+      return image.split(',').map((s) => _normalizeImageUrl(s.trim())).where((s) => s.isNotEmpty).toList();
+    }
+    final url = _normalizeImageUrl(image);
+    return url.isEmpty ? [] : [url];
   }
 
   @override
@@ -449,18 +553,19 @@ class _ProfilePageState extends State<ProfilePage> {
       appBar: AppBar(
         title: const Text('Trang cá nhân'),
         actions: [
-          if (_isAdmin)
+          if (_canEditOwnProfile && _isAdmin)
             TextButton.icon(
               onPressed: _goToAdmin,
               icon: const Icon(Icons.admin_panel_settings_outlined),
               label: const Text('Quản lí'),
               style: TextButton.styleFrom(foregroundColor: Theme.of(context).appBarTheme.foregroundColor ?? Colors.white),
             ),
-          IconButton(
+          if (_canEditOwnProfile)
+            IconButton(
             icon: const Icon(Icons.logout),
-            onPressed: _logout,
+            onPressed: _canEditOwnProfile ? _logout : null,
             tooltip: 'Đăng xuất',
-          ),
+            ),
         ],
       ),
       backgroundColor: colorScheme.surfaceContainerLowest,
@@ -491,12 +596,13 @@ class _ProfilePageState extends State<ProfilePage> {
                             child: _avatarUrl == null ? Icon(Icons.person, size: 44, color: colorScheme.primary) : null,
                           ),
                         ),
-                        IconButton(
-                          icon: _isUploading
-                              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                              : const Icon(Icons.camera_alt_outlined, size: 20),
-                          onPressed: _isUploading ? null : () => _changeAvatar(),
-                        ),
+                        if (_canEditOwnProfile)
+                          IconButton(
+                            icon: _isUploading
+                                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                                : const Icon(Icons.camera_alt_outlined, size: 20),
+                            onPressed: !_canEditOwnProfile || _isUploading ? null : () => _changeAvatar(),
+                          ),
                       ],
                     ),
                     const SizedBox(width: 14),
@@ -512,9 +618,10 @@ class _ProfilePageState extends State<ProfilePage> {
                                   style: Theme.of(context).textTheme.titleLarge ?? const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
                                 ),
                               ),
-                              IconButton(
+                              if (_canEditOwnProfile)
+                                IconButton(
                                 icon: const Icon(Icons.edit, size: 18),
-                                onPressed: () async {
+                                onPressed: !_canEditOwnProfile ? null : () async {
                                   final controller = TextEditingController(text: _name ?? '');
                                   final newName = await showDialog<String>(context: context, builder: (c) {
                                     return AlertDialog(
@@ -530,7 +637,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                     await _saveUserInfo(name: newName.trim());
                                   }
                                 },
-                              ),
+                                ),
                             ],
                           ),
                           Text(_email ?? 'email@example.com', style: TextStyle(color: Colors.grey.shade700)),
@@ -553,9 +660,10 @@ class _ProfilePageState extends State<ProfilePage> {
                                   ),
                                 ),
                               ),
-                              IconButton(
+                              if (_canEditOwnProfile)
+                                IconButton(
                                 icon: const Icon(Icons.edit_calendar_outlined, size: 18),
-                                onPressed: () async {
+                                onPressed: !_canEditOwnProfile ? null : () async {
                                   DateTime initial = DateTime.now();
                                   try {
                                     final cur = _user != null ? (_user!['dob'] ?? _user!['birthday'] ?? _user!['date_of_birth']) : null;
@@ -567,7 +675,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                     await _saveUserInfo(dob: dobStr);
                                   }
                                 },
-                              ),
+                                ),
                             ],
                           ),
                         ],
@@ -613,25 +721,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       final rating = p['rating']?.toString() ?? '';
                       final content = (p['content'] ?? '').toString();
                       final created = (p['created_at'] ?? '').toString();
-                      final rawImage = (p['image'] ?? '').toString();
-                      List<String> imageUrls = [];
-                      try {
-                        final decoded = json.decode(rawImage);
-                        if (decoded is List) {
-                          imageUrls = decoded.map((s) => _normalizeImageUrl(s.toString())).toList();
-                        } else if (decoded is String) {
-                          imageUrls = [_normalizeImageUrl(decoded)];
-                        } else {
-                          imageUrls = [_normalizeImageUrl(rawImage)];
-                        }
-                      } catch (e) {
-                        // fallback to old parsing
-                        if (rawImage.contains(',')) {
-                          imageUrls = rawImage.split(',').map((s) => _normalizeImageUrl(s.trim())).toList();
-                        } else {
-                          imageUrls = [_normalizeImageUrl(rawImage)];
-                        }
-                      }
+                      final imageUrls = _parseImageUrls(p['image']);
                       final idv = p['id'];
                       final pid = idv != null ? int.tryParse(idv.toString()) ?? 0 : 0;
                       final liked = _likedPostIds.contains(pid);
@@ -658,14 +748,24 @@ class _ProfilePageState extends State<ProfilePage> {
                                 ),
                                 title: Text(author, style: const TextStyle(fontWeight: FontWeight.bold)),
                                 subtitle: Text(created),
-                                trailing: IconButton(
-                                  icon: const Icon(Icons.delete_outline, color: Colors.red),
-                                  onPressed: _isDeleting
-                                      ? null
-                                      : () {
-                                          if (pid <= 0) return;
-                                          _deletePost(pid);
-                                        },
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      icon: const Icon(Icons.edit_outlined),
+                                      tooltip: 'Sửa bài viết',
+                                      onPressed: () => _editPost(p),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.delete_outline, color: Colors.red),
+                                      onPressed: _isDeleting
+                                          ? null
+                                          : () {
+                                              if (pid <= 0) return;
+                                              _deletePost(pid);
+                                            },
+                                    ),
+                                  ],
                                 ),
                               ),
                               if (imageUrls.isNotEmpty)

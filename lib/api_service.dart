@@ -188,6 +188,59 @@ class ApiService {
     }
   }
 
+  Future<bool> updatePost({
+    required int postId,
+    required int userId,
+    required String restaurantName,
+    required String foodName,
+    int? rating,
+    String? content,
+    List<String>? images,
+    String? price,
+    String? address,
+    double? lat,
+    double? lng,
+  }) async {
+    final url = Uri.parse('$_baseUrl/posts/$postId');
+    print('PUT request to: $url');
+
+    final List<String>? safeImages = (images == null)
+        ? null
+        : images.map((e) => e.trim()).where((e) => e.isNotEmpty).take(10).toList();
+    final String? safeContent =
+        (content != null && content.length > 2000) ? content.substring(0, 2000) : content;
+
+    final payload = json.encode({
+      'user_id': userId,
+      'restaurant_name': restaurantName,
+      'food_name': foodName,
+      'rating': rating,
+      'content': safeContent,
+      'image': safeImages,
+      'price': price,
+      if (address != null) 'address': address,
+      if (lat != null) 'lat': lat,
+      if (lng != null) 'lng': lng,
+    });
+
+    try {
+      final response = await http
+          .put(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              'x-user-id': userId.toString(),
+            },
+            body: payload,
+          )
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) return true;
+      throw Exception('HTTP ${response.statusCode}: ${response.body}');
+    } catch (e) {
+      throw Exception('KhÃ´ng thá»ƒ káº¿t ná»‘i server: $e');
+    }
+  }
+
   Future<String> uploadImage({required Uint8List bytes, required String filename}) async {
     final url = Uri.parse('$_baseUrl/upload');
     print('UPLOAD request to: $url');

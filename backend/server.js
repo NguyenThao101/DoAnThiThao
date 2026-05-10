@@ -444,6 +444,7 @@ app.get('/posts', (req, res) => {
       console.error('DB select posts error:', err);
       return res.status(500).json({ error: 'Database error' });
     }
+    const baseOrigin = `${req.protocol}://${req.get('host')}`;
     // Normalize image and avatar URLs
     const normalizedResults = (results || []).map(post => {
       const normalized = { ...post };
@@ -454,7 +455,7 @@ app.get('/posts', (req, res) => {
           if (Array.isArray(images)) {
             normalized.image = images.map(img => {
               if (typeof img === 'string' && !img.startsWith('http') && !img.includes('://')) {
-                return 'http://192.168.0.103:3000/uploads/' + img;
+                return `${baseOrigin}/uploads/${img.replace(/^\/+/, '')}`;
               }
               return img;
             });
@@ -462,12 +463,12 @@ app.get('/posts', (req, res) => {
         } catch (e) {
           // If it's a single string filename
           if (!normalized.image.startsWith('http') && !normalized.image.includes('://')) {
-            normalized.image = 'http://192.168.0.103:3000/uploads/' + normalized.image;
+            normalized.image = `${baseOrigin}/uploads/${normalized.image.replace(/^\/+/, '')}`;
           }
         }
       }
       if (normalized.user_avatar && typeof normalized.user_avatar === 'string' && !normalized.user_avatar.startsWith('http') && !normalized.user_avatar.includes('://')) {
-        normalized.user_avatar = 'http://192.168.0.103:3000/uploads/' + normalized.user_avatar;
+        normalized.user_avatar = `${baseOrigin}/uploads/${normalized.user_avatar.replace(/^\/+/, '')}`;
       }
       return normalized;
     });
@@ -663,6 +664,89 @@ app.post('/posts', (req, res) => {
       });
     }
     res.status(201).json({ id: result.insertId });
+  });
+});
+
+app.put('/posts/:id', (req, res) => {
+  const id = req.params.id;
+  const requester = req.body.user_id || req.query.user_id || req.get('x-user-id');
+  const { restaurant_name, food_name, rating, content, image, price, address, lat, lng } = req.body;
+
+  if (!requester) {
+    return res.status(400).json({ error: 'Missing user_id' });
+  }
+  if (!restaurant_name || !food_name) {
+    return res.status(400).json({ error: 'Missing required fields: restaurant_name, food_name' });
+  }
+
+  db.query('SELECT user_id FROM posts WHERE id = ? LIMIT 1', [id], (err, results) => {
+    if (err) {
+      console.error('DB select post for update error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+
+    if (!results || results.length === 0) {
+      return res.status(404).json({ error: 'Post not found' });
+    }
+
+    const ownerId = Number(results[0].user_id);
+    const requesterId = Number(requester);
+    if (isNaN(requesterId) || requesterId !== ownerId) {
+      return res.status(403).json({ error: 'Forbidden: only the post owner can update this post' });
+    }
+
+    let imageToStore = null;
+    if (typeof image === 'string') {
+      imageToStore = image;
+    } else if (image !== undefined && image !== null) {
+      imageToStore = JSON.stringify(image);
+    }
+
+    let priceToStore = null;
+    try {
+      if (price !== undefined && price !== null) {
+        priceToStore = String(price);
+      }
+    } catch (e) {
+      console.error('Error normalizing updated price:', e);
+    }
+
+    const query = `
+      UPDATE posts
+      SET restaurant_name = ?, food_name = ?, rating = ?, content = ?, image = ?, price = ?, address = ?, lat = ?, lng = ?
+      WHERE id = ?
+    `;
+    const values = [
+      restaurant_name,
+      food_name,
+      rating || null,
+      content || null,
+      imageToStore,
+      priceToStore || null,
+      address || null,
+      lat || null,
+      lng || null,
+      id,
+    ];
+
+    db.query(query, values, (updateErr, result) => {
+      if (updateErr) {
+        console.error('DB update post error:', updateErr);
+        return res.status(500).json({
+          error: 'Database error',
+          code: updateErr.code,
+          errno: updateErr.errno,
+          sqlState: updateErr.sqlState,
+          sqlMessage: updateErr.sqlMessage,
+        });
+      }
+
+      if (!result || result.affectedRows === 0) {
+        return res.status(404).json({ error: 'Post not found' });
+      }
+
+      return res.json({ success: true });
+    });
   });
 });
 

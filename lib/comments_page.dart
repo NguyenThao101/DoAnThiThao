@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'dart:convert';
 import 'api_service.dart';
+import 'profile_page.dart';
 import 'src/prefs_stub.dart' if (dart.library.html) 'src/prefs_web.dart' as prefs;
 
 class CommentsPage extends StatefulWidget {
@@ -131,7 +132,16 @@ class _CommentsPageState extends State<CommentsPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(name, style: TextStyle(fontWeight: FontWeight.bold)),
+                          GestureDetector(
+                            onTap: () {
+                              final authorId = int.tryParse(comment['user_id']?.toString() ?? '');
+                              if (authorId == null) return;
+                              Navigator.of(context).push(
+                                MaterialPageRoute(builder: (_) => ProfilePage(viewedUserId: authorId)),
+                              );
+                            },
+                            child: Text(name, style: TextStyle(fontWeight: FontWeight.bold)),
+                          ),
                           SizedBox(height: 4),
                           Text(content),
                         ],
