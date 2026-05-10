@@ -6,6 +6,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'api_service.dart';
+import 'admin_page.dart';
 import 'comments_page.dart';
 import 'login_page.dart';
 import 'src/event_bus.dart';
@@ -23,7 +24,7 @@ class _ProfilePageState extends State<ProfilePage> {
   String? _name;
   String? _email;
   String? _avatarUrl;
-  final ApiService _api = ApiService();
+  late ApiService _api;
   bool _isUploading = false;
   bool _isDeleting = false;
 
@@ -44,6 +45,11 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   void initState() {
     super.initState();
+    _initApi();
+  }
+
+  Future<void> _initApi() async {
+    _api = await ApiService.getInstance();
     _loadUser();
   }
 
@@ -419,27 +425,58 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
+  bool get _isAdmin {
+    final role = _user?['role']?.toString().toLowerCase() ?? '';
+    return role == 'admin';
+  }
+
+  void _goToAdmin() {
+    Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => AdminPage()));
+  }
+
+  String _normalizeImageUrl(String image) {
+    if (image.isEmpty) return '';
+    if (image.startsWith('http')) return image;
+    if (image.startsWith('/')) return _api.baseUrl + image;
+    return _api.baseUrl + '/' + image;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
     return Scaffold(
       appBar: AppBar(
-        title: Text('Trang cá nhân'),
+        title: const Text('Trang cá nhân'),
         actions: [
+          if (_isAdmin)
+            TextButton.icon(
+              onPressed: _goToAdmin,
+              icon: const Icon(Icons.admin_panel_settings_outlined),
+              label: const Text('Quản lí'),
+              style: TextButton.styleFrom(foregroundColor: Theme.of(context).appBarTheme.foregroundColor ?? Colors.white),
+            ),
           IconButton(
-            icon: Icon(Icons.logout),
+            icon: const Icon(Icons.logout),
             onPressed: _logout,
             tooltip: 'Đăng xuất',
           ),
         ],
       ),
+      backgroundColor: colorScheme.surfaceContainerLowest,
       body: Padding(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.all(14.0),
         child: Column(
           children: [
-            // UI avatar + info
             Card(
-              child: Padding(
-                padding: const EdgeInsets.all(12.0),
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+                side: BorderSide(color: Colors.black.withValues(alpha: (0.06 * 255).roundToDouble())),
+              ),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
                 child: Row(
                   children: [
                     Stack(
@@ -449,27 +486,20 @@ class _ProfilePageState extends State<ProfilePage> {
                           onTap: _avatarUrl != null ? () => _showImageFull(_avatarUrl!) : null,
                           child: CircleAvatar(
                             radius: 44,
-                            backgroundColor: Colors.grey[300],
-                            backgroundImage: _avatarUrl != null
-                                ? NetworkImage(_avatarUrl!) as ImageProvider
-                                : null,
-                            child: _avatarUrl == null
-                                ? Icon(Icons.person, size: 44, color: Colors.white)
-                                : null,
+                            backgroundColor: colorScheme.primary.withOpacity(0.12),
+                            backgroundImage: _avatarUrl != null ? NetworkImage(_avatarUrl!) as ImageProvider : null,
+                            child: _avatarUrl == null ? Icon(Icons.person, size: 44, color: colorScheme.primary) : null,
                           ),
                         ),
                         IconButton(
                           icon: _isUploading
-                              ? SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(strokeWidth: 2))
-                              : Icon(Icons.edit, size: 20),
-                          onPressed: _isUploading ? null : () { _changeAvatar(); },
-                        )
+                              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                              : const Icon(Icons.camera_alt_outlined, size: 20),
+                          onPressed: _isUploading ? null : () => _changeAvatar(),
+                        ),
                       ],
                     ),
-                    SizedBox(width: 16),
+                    const SizedBox(width: 14),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -479,20 +509,20 @@ class _ProfilePageState extends State<ProfilePage> {
                               Expanded(
                                 child: Text(
                                   _name ?? 'Tên người dùng',
-                                  style: Theme.of(context).textTheme.titleLarge ?? TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                                  style: Theme.of(context).textTheme.titleLarge ?? const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
                                 ),
                               ),
                               IconButton(
-                                icon: Icon(Icons.edit, size: 18),
+                                icon: const Icon(Icons.edit, size: 18),
                                 onPressed: () async {
                                   final controller = TextEditingController(text: _name ?? '');
                                   final newName = await showDialog<String>(context: context, builder: (c) {
                                     return AlertDialog(
-                                      title: Text('Chỉnh sửa tên'),
-                                      content: TextField(controller: controller, decoration: InputDecoration(hintText: 'Tên')),
+                                      title: const Text('Chỉnh sửa tên'),
+                                      content: TextField(controller: controller, decoration: const InputDecoration(hintText: 'Tên')),
                                       actions: [
-                                        TextButton(onPressed: () => Navigator.of(c).pop(null), child: Text('Hủy')),
-                                        TextButton(onPressed: () => Navigator.of(c).pop(controller.text.trim()), child: Text('Lưu')),
+                                        TextButton(onPressed: () => Navigator.of(c).pop(null), child: const Text('Hủy')),
+                                        TextButton(onPressed: () => Navigator.of(c).pop(controller.text.trim()), child: const Text('Lưu')),
                                       ],
                                     );
                                   });
@@ -503,16 +533,28 @@ class _ProfilePageState extends State<ProfilePage> {
                               ),
                             ],
                           ),
-                          SizedBox(height: 4),
-                          Text(_email ?? 'email@example.com'),
-                          SizedBox(height: 8),
+                          Text(_email ?? 'email@example.com', style: TextStyle(color: Colors.grey.shade700)),
+                          const SizedBox(height: 8),
                           Row(
                             children: [
-                              Expanded(child: Text('Ngày sinh: ' + (_user != null
-                                  ? (_user!['dob']?.toString() ?? _user!['birthday']?.toString() ?? _user!['date_of_birth']?.toString() ?? 'Chưa có')
-                                  : 'Chưa có'))),
+                              Expanded(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                  decoration: BoxDecoration(
+                                    color: colorScheme.primary.withValues(alpha: (0.08 * 255).roundToDouble()),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    'Ngày sinh ' +
+                                        (_user != null
+                                            ? (_user!['dob']?.toString() ?? _user!['birthday']?.toString() ?? _user!['date_of_birth']?.toString() ?? 'Chưa có')
+                                            : 'Chưa có'),
+                                    style: TextStyle(color: colorScheme.primary, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              ),
                               IconButton(
-                                icon: Icon(Icons.edit, size: 18),
+                                icon: const Icon(Icons.edit_calendar_outlined, size: 18),
                                 onPressed: () async {
                                   DateTime initial = DateTime.now();
                                   try {
@@ -521,11 +563,11 @@ class _ProfilePageState extends State<ProfilePage> {
                                   } catch (e) {}
                                   final picked = await showDatePicker(context: context, initialDate: initial, firstDate: DateTime(1900), lastDate: DateTime.now());
                                   if (picked != null) {
-                                    final dobStr = '${picked.year.toString().padLeft(4,'0')}-${picked.month.toString().padLeft(2,'0')}-${picked.day.toString().padLeft(2,'0')}';
+                                    final dobStr = '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
                                     await _saveUserInfo(dob: dobStr);
                                   }
                                 },
-                              )
+                              ),
                             ],
                           ),
                         ],
@@ -535,10 +577,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
               ),
             ),
-
-            SizedBox(height: 12),
-
-            // posts list
+            const SizedBox(height: 12),
             Expanded(
               child: FutureBuilder<List<dynamic>>(
                 future: _postsFuture,
@@ -553,9 +592,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
                   final posts = snapshot.data ?? [];
 
-                  if (posts.isEmpty) {
-                    return Center(child: Text('Bạn chưa có bài viết nào'));
-                  }
+                  if (posts.isEmpty) return Center(child: Text('Bạn chưa có bài viết nào', style: TextStyle(color: Colors.grey.shade700)));
 
                   // fetch likes & comments for displayed posts (schedule after build to avoid async during build)
                   if (!_loadingLikes && posts.isNotEmpty) {
@@ -575,144 +612,248 @@ class _ProfilePageState extends State<ProfilePage> {
                       final food = (p['food_name'] ?? '').toString();
                       final rating = p['rating']?.toString() ?? '';
                       final content = (p['content'] ?? '').toString();
-                      final image = (p['image'] ?? '').toString();
                       final created = (p['created_at'] ?? '').toString();
+                      final rawImage = (p['image'] ?? '').toString();
+                      List<String> imageUrls = [];
+                      try {
+                        final decoded = json.decode(rawImage);
+                        if (decoded is List) {
+                          imageUrls = decoded.map((s) => _normalizeImageUrl(s.toString())).toList();
+                        } else if (decoded is String) {
+                          imageUrls = [_normalizeImageUrl(decoded)];
+                        } else {
+                          imageUrls = [_normalizeImageUrl(rawImage)];
+                        }
+                      } catch (e) {
+                        // fallback to old parsing
+                        if (rawImage.contains(',')) {
+                          imageUrls = rawImage.split(',').map((s) => _normalizeImageUrl(s.trim())).toList();
+                        } else {
+                          imageUrls = [_normalizeImageUrl(rawImage)];
+                        }
+                      }
+                      final idv = p['id'];
+                      final pid = idv != null ? int.tryParse(idv.toString()) ?? 0 : 0;
+                      final liked = _likedPostIds.contains(pid);
+                      final count = _likeCounts[pid] ?? 0;
+                      final commentCount = _commentCounts[pid] ?? 0;
 
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          ListTile(
-                            leading: Builder(builder: (_) {
-                              String? authorAvatar;
-                              if (p['user_avatar'] != null && p['user_avatar'].toString().isNotEmpty) {
-                                final s = p['user_avatar'].toString();
-                                authorAvatar = s.startsWith('http') ? s : (_api.baseUrl + s);
-                              }
-                              return CircleAvatar(
-                                backgroundImage: authorAvatar != null ? NetworkImage(authorAvatar) as ImageProvider : null,
-                                child: authorAvatar == null ? Text(author.isNotEmpty ? author[0].toUpperCase() : 'U') : null,
-                              );
-                            }),
-                            title: Text(author, style: TextStyle(fontWeight: FontWeight.bold)),
-                            subtitle: Text(created),
-                            trailing: IconButton(
-                              icon: Icon(Icons.delete, color: Colors.red),
-                              onPressed: _isDeleting ? null : () {
-                                final idv = p['id'];
-                                final pid = idv != null ? int.tryParse(idv.toString()) ?? -1 : -1;
-                                if (pid <= 0) return;
-                                _deletePost(pid);
-                              },
-                            ),
+
+                      return Padding(
+                        padding: const EdgeInsets.fromLTRB(0, 0, 0, 10),
+                        child: Card(
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(18),
+                            side: BorderSide(color: Colors.black.withValues(alpha: (0.06 * 255).roundToDouble())),
                           ),
-
-                          if (image.isNotEmpty)
-                            AspectRatio(
-                              aspectRatio: 4 / 3,
-                              child: Builder(builder: (context) {
-                                String finalImage;
-                                if (image.startsWith('http')) {
-                                  finalImage = image;
-                                } else if (image.startsWith('/')) {
-                                  finalImage = _api.baseUrl + image;
-                                } else {
-                                  finalImage = _api.baseUrl + '/' + image;
-                                }
-                                return GestureDetector(
-                                  onTap: () => _showImageFull(finalImage),
-                                  child: Image.network(
-                                    finalImage,
-                                    fit: BoxFit.cover,
-                                    width: double.infinity,
-                                    loadingBuilder: (context, child, progress) {
-                                      if (progress == null) return child;
-                                      return Container(color: Colors.grey[200], child: Center(child: CircularProgressIndicator()));
-                                    },
-                                    errorBuilder: (context, error, stack) {
-                                      return Container(color: Colors.grey[200], child: Center(child: Icon(Icons.broken_image)));
-                                    },
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              ListTile(
+                                leading: CircleAvatar(
+                                  backgroundColor: colorScheme.primary.withValues(alpha: (0.12 * 255).roundToDouble()),
+                                  backgroundImage: _avatarUrl != null ? NetworkImage(_avatarUrl!) : null,
+                                  child: _avatarUrl == null ? Text(author.isNotEmpty ? author[0].toUpperCase() : 'U', style: TextStyle(color: colorScheme.primary)) : null,
+                                ),
+                                title: Text(author, style: const TextStyle(fontWeight: FontWeight.bold)),
+                                subtitle: Text(created),
+                                trailing: IconButton(
+                                  icon: const Icon(Icons.delete_outline, color: Colors.red),
+                                  onPressed: _isDeleting
+                                      ? null
+                                      : () {
+                                          if (pid <= 0) return;
+                                          _deletePost(pid);
+                                        },
+                                ),
+                              ),
+                              if (imageUrls.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                                  child: _ProfileImageCarousel(
+                                    imageUrls: imageUrls,
+                                    onTapImage: _showImageFull,
                                   ),
-                                );
-                              }),
-                            ),
-
-                          Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                if (restaurant.isNotEmpty || food.isNotEmpty)
-                                  Row(children: [
-                                    Expanded(child: Text('$restaurant • $food', style: TextStyle(fontWeight: FontWeight.bold))),
-                                    if (p['price'] != null && p['price'].toString().isNotEmpty)
-                                      Text(p['price'].toString(), style: TextStyle(fontWeight: FontWeight.w600, color: Colors.green)),
-                                  ]),
-                                if (rating.isNotEmpty) SizedBox(height: 6),
-                                if (rating.isNotEmpty) Text('Rating: $rating/5'),
-                                if (content.isNotEmpty) SizedBox(height: 8),
-                                if (content.isNotEmpty) Text(content),
-                              ],
-                            ),
-                          ),
-
-                          Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            child: Row(
-                              children: [
-                                Builder(builder: (_) {
-                                  final idv = p['id'];
-                                  final pid = idv != null ? int.tryParse(idv.toString()) ?? 0 : 0;
-                                  final liked = _likedPostIds.contains(pid);
-                                  final count = _likeCounts[pid] ?? 0;
-                                  // In HomePage, it's just count, but in ProfilePage code it had comment count preview.
-                                  // User asked for "same layout as HomePage". HomePage has: Like Icon, Count, Comment Icon, Share Icon.
-                                  return Row(
-                                    children: [
-                                      IconButton(
-                                        icon: Icon(Icons.favorite, color: liked ? Colors.red : Colors.grey),
-                                        onPressed: pid > 0 ? () => _toggleLike(pid) : null,
+                                ),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (restaurant.isNotEmpty || food.isNotEmpty)
+                                      Text('$restaurant • $food', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                    if (rating.isNotEmpty) ...[
+                                      const SizedBox(height: 6),
+                                      Row(
+                                        children: [
+                                          Icon(Icons.star_rounded, size: 18, color: Colors.amber.shade700),
+                                          const SizedBox(width: 4),
+                                          Text('$rating/5', style: const TextStyle(fontWeight: FontWeight.w700)),
+                                        ],
                                       ),
-                                      SizedBox(width: 4),
-                                      Text('$count'),
                                     ],
-                                  );
-                                }),
-                                SizedBox(width: 16),
-                                IconButton(icon: Icon(Icons.comment_outlined), onPressed: () {
-                                  final idv = p['id'];
-                                  final pid = idv != null ? int.tryParse(idv.toString()) ?? 0 : 0;
-                                  if (pid > 0) _openComments(pid);
-                                }),
-                                SizedBox(width: 8),
-                                IconButton(icon: Icon(Icons.share_outlined), onPressed: () async {
-                                  final idv = p['id'];
-                                  final pid = idv != null ? int.tryParse(idv.toString()) ?? 0 : 0;
-                                  if (pid <= 0) return;
-
-                                  final postUrl = '${_api.baseUrl}/posts/$pid';
-                                  final titleParts = <String>[];
-                                  if (restaurant.isNotEmpty) titleParts.add(restaurant);
-                                  if (food.isNotEmpty) titleParts.add(food);
-                                  final title = titleParts.join(' • ');
-                                  final shareMessage = title.isNotEmpty
-                                      ? '$title\n${content.isNotEmpty ? (content.length > 120 ? content.substring(0, 117) + '...' : content) + '\n' : ''}$postUrl'
-                                      : postUrl;
-
-                                  _showShareOptions(context, postUrl, shareMessage);
-                                }),
-                              ],
-                            ),
+                                    if (content.isNotEmpty) ...[
+                                      const SizedBox(height: 8),
+                                      Text(content),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+                                child: Row(
+                                  children: [
+                                    IconButton(
+                                      icon: Icon(Icons.favorite, color: liked ? Colors.red : Colors.grey),
+                                      onPressed: pid > 0 ? () => _toggleLike(pid) : null,
+                                    ),
+                                    Text('$count'),
+                                    const SizedBox(width: 8),
+                                    IconButton(
+                                      icon: const Icon(Icons.comment_outlined),
+                                      onPressed: () {
+                                        if (pid > 0) _openComments(pid);
+                                      },
+                                    ),
+                                    Text('$commentCount'),
+                                    const Spacer(),
+                                    IconButton(
+                                      icon: const Icon(Icons.share_outlined),
+                                      onPressed: () async {
+                                        if (pid <= 0) return;
+                                        final postUrl = '${_api.baseUrl}/posts/$pid';
+                                        final titleParts = <String>[];
+                                        if (restaurant.isNotEmpty) titleParts.add(restaurant);
+                                        if (food.isNotEmpty) titleParts.add(food);
+                                        final title = titleParts.join(' • ');
+                                        final shareMessage = title.isNotEmpty
+                                            ? '$title\n${content.isNotEmpty ? (content.length > 120 ? content.substring(0, 117) + '...' : content) + '\n' : ''}$postUrl'
+                                            : postUrl;
+                                        _showShareOptions(context, postUrl, shareMessage);
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                          if (image.isNotEmpty) SizedBox(height: 8),
-                          if (image.isNotEmpty) Divider(),
-                          Divider(),
-                        ],
+                        ),
                       );
                     },
                   );
                 },
               ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ProfileImageCarousel extends StatefulWidget {
+  final List<String> imageUrls;
+  final void Function(String imageUrl) onTapImage;
+
+  const _ProfileImageCarousel({
+    required this.imageUrls,
+    required this.onTapImage,
+  });
+
+  @override
+  State<_ProfileImageCarousel> createState() => _ProfileImageCarouselState();
+}
+
+class _ProfileImageCarouselState extends State<_ProfileImageCarousel> {
+  late final PageController _controller;
+  int _pageIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = PageController();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final images = widget.imageUrls;
+    if (images.isEmpty) return const SizedBox.shrink();
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: AspectRatio(
+        aspectRatio: 4 / 3,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            PageView.builder(
+              controller: _controller,
+              itemCount: images.length,
+              onPageChanged: (index) => setState(() => _pageIndex = index),
+              itemBuilder: (context, index) {
+                final url = images[index];
+                return GestureDetector(
+                  onTap: () => widget.onTapImage(url),
+                  child: Image.network(
+                    url,
+                    fit: BoxFit.cover,
+                    width: double.infinity,
+                    loadingBuilder: (context, child, progress) {
+                      if (progress == null) return child;
+                      return Container(color: Colors.grey[200], child: const Center(child: CircularProgressIndicator()));
+                    },
+                    errorBuilder: (context, error, stack) {
+                      return Container(color: Colors.grey[200], child: const Center(child: Icon(Icons.broken_image)));
+                    },
+                  ),
+                );
+              },
+            ),
+            if (images.length > 1)
+              Positioned(
+                right: 10,
+                top: 10,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.55),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '${_pageIndex + 1}/${images.length}',
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                ),
+              ),
+            if (images.length > 1)
+              Positioned(
+                bottom: 8,
+                left: 0,
+                right: 0,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: List.generate(images.length, (i) {
+                    final active = i == _pageIndex;
+                    return AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      margin: const EdgeInsets.symmetric(horizontal: 3),
+                      width: active ? 10 : 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: active ? Colors.white : Colors.white70,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    );
+                  }),
+                ),
+              ),
           ],
         ),
       ),

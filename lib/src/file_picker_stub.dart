@@ -10,3 +10,14 @@ Future<Map<String, Object>?> pickImageBytes() async {
   return {'bytes': bytes, 'name': picked.name};
 }
 
+Future<List<Map<String, Object>>> pickMultipleImagesBytes() async {
+  final picker = ImagePicker();
+  final picked = await picker.pickMultiImage();
+  if (picked.isEmpty) return [];
+  final results = <Map<String, Object>>[];
+  for (final file in picked) {
+    final bytes = await file.readAsBytes();
+    results.add({'bytes': bytes, 'name': file.name});
+  }
+  return results;
+}

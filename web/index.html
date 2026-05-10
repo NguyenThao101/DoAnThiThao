@@ -34,5 +34,21 @@
 </head>
 <body>
   <script src="flutter_bootstrap.js" async></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script>
+    function handleCredentialResponse(response) {
+      console.log("ID Token: " + response.credential);
+      window.localStorage.setItem("google_id_token", response.credential);
+    }
+
+    function initGoogle() {
+      google.accounts.id.initialize({
+        client_id: "1069607674206-b854at521k0mrhp65bq9ledg6onpksii.apps.googleusercontent.com",
+        callback: handleCredentialResponse
+      });
+
+      google.accounts.id.prompt(); // 🔥 mở popup login luôn
+    }
+  </script>
 </body>
 </html>

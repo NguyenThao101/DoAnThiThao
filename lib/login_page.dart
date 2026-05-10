@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'api_service.dart';
 import 'dart:convert';
 import 'admin_page.dart'; // Import AdminPage
+import 'register_page.dart';
 // Use conditional prefs helper to avoid shared_preferences plugin on web
 import 'src/prefs_stub.dart' if (dart.library.html) 'src/prefs_web.dart' as prefs;
 
@@ -13,8 +14,19 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage> {
   final TextEditingController emailController = TextEditingController();
   final TextEditingController passwordController = TextEditingController();
-  final ApiService _api = ApiService();
+  late ApiService _api;
   bool _isLoading = false;
+  bool _obscurePassword = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _initApi();
+  }
+
+  Future<void> _initApi() async {
+    _api = await ApiService.getInstance();
+  }
 
   @override
   void dispose() {
@@ -61,59 +73,133 @@ class _LoginPageState extends State<LoginPage> {
           return;
         }
 
-        // Fallback: if server didn't include role, probe admin endpoint to confirm admin access
-        try {
-          final adminPosts = await _api.getAdminPosts();
-          // If call succeeded and returned list, and the logged-in user email matches an admin candidate,
-          // treat as admin. This helps when server/login response omits role.
-          if (adminPosts is List) {
-            Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => AdminPage()));
-            return;
-          }
-        } catch (e) {
-          // not admin or endpoint protected; continue to normal flow
-        }
-
-        Navigator.of(context).pop();
+        Navigator.of(context).popUntil((route) => route.isFirst);
       } else {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res['error']?.toString() ?? 'Đăng nhập thất bại')));
       }
     } catch (e) {
       setState(() => _isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Lỗi: $e')));
+      final msg = e.toString();
+      final isInvalid = msg.contains('Invalid credentials') || msg.contains('HTTP 401');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(isInvalid ? 'Email hoặc mật khẩu sai' : 'Lỗi: $e')),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
     return Scaffold(
-      appBar: AppBar(title: Text('Login')),
-      body: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            TextFormField(
-              controller: emailController,
-              decoration: InputDecoration(labelText: 'Email'),
-              keyboardType: TextInputType.emailAddress,
+      body: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              colorScheme.primary.withOpacity(0.12),
+              Colors.white,
+            ],
+          ),
+        ),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 460),
+                child: Card(
+                  elevation: 8,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                  child: Padding(
+                    padding: const EdgeInsets.all(22),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Icon(Icons.lock_outline, size: 52, color: colorScheme.primary),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Chào mừng trở lại',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Đăng nhập để tiếp tục chia sẻ trải nghiệm ăn uống',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.grey.shade700),
+                        ),
+                        const SizedBox(height: 24),
+                        TextFormField(
+                          controller: emailController,
+                          keyboardType: TextInputType.emailAddress,
+                          decoration: InputDecoration(
+                            labelText: 'Email',
+                            hintText: 'example@gmail.com',
+                            prefixIcon: const Icon(Icons.email_outlined),
+                            filled: true,
+                            fillColor: Colors.grey.shade100,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide.none,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        TextFormField(
+                          controller: passwordController,
+                          obscureText: _obscurePassword,
+                          decoration: InputDecoration(
+                            labelText: 'Mật khẩu',
+                            prefixIcon: const Icon(Icons.lock_outline),
+                            suffixIcon: IconButton(
+                              icon: Icon(_obscurePassword ? Icons.visibility_off : Icons.visibility),
+                              onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                            ),
+                            filled: true,
+                            fillColor: Colors.grey.shade100,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              borderSide: BorderSide.none,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        SizedBox(
+                          height: 48,
+                          child: ElevatedButton(
+                            onPressed: _isLoading ? null : login,
+                            style: ElevatedButton.styleFrom(
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            child: _isLoading
+                                ? const SizedBox(
+                                    height: 16,
+                                    width: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                  )
+                                : const Text('Đăng nhập'),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        TextButton(
+                          onPressed: _isLoading
+                              ? null
+                              : () {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(builder: (_) => RegistrationPage()),
+                                  );
+                                },
+                          child: const Text('Chưa có tài khoản? Đăng ký ngay'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
-
-            SizedBox(height: 12),
-
-            TextFormField(
-              controller: passwordController,
-              decoration: InputDecoration(labelText: 'Password'),
-              obscureText: true,
-            ),
-
-            SizedBox(height: 20),
-
-            ElevatedButton(
-              onPressed: _isLoading ? null : login,
-              child: _isLoading ? SizedBox(height: 16, width: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : Text('Login'),
-            ),
-
-          ],
+          ),
         ),
       ),
     );

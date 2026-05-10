@@ -1,15 +1,21 @@
+require('dotenv').config();
+console.log('Starting server...');
 const express = require("express");
 const mysql = require("mysql2");
 const cors = require("cors");
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 
+const { OAuth2Client } = require('google-auth-library');
+const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const app = express();
+console.log('server.js loaded: posts insert guard active');
 
 // Enable CORS for all origins and common methods/headers (including preflight)
 app.use(cors({
-  origin: true,
+  origin: '*',
   methods: ['GET','POST','PUT','DELETE','OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-user-id'],
   exposedHeaders: ['Content-Type']
@@ -25,7 +31,76 @@ app.use((req, res, next) => {
   next();
 });
 
+// gg authen
+
+// Log every incoming request for easier debugging of 404s and routing
+app.use((req, res, next) => {
+  try {
+    console.log(`[REQ] ${new Date().toISOString()} ${req.method} ${req.originalUrl} headers=${JSON.stringify(req.headers)}`);
+  } catch (e) {
+    console.log('[REQ] could not stringify headers');
+  }
+  next();
+});
+
 app.use(express.json());
+
+// --- OpenStreetMap Nominatim proxy endpoints ---
+// These endpoints call OpenStreetMap Nominatim API, which is free and doesn't require an API key.
+const https = require('https');
+const querystring = require('querystring');
+
+app.get('/places/autocomplete', (req, res) => {
+  const input = req.query.input;
+  if (!input) return res.status(400).json({ error: 'Missing input' });
+
+  // Use Nominatim API (free, no API key needed)
+  const qs = querystring.stringify({ format: 'json', q: input, limit: 5, countrycodes: 'VN' });
+  const options = {
+    hostname: 'nominatim.openstreetmap.org',
+    path: '/search?' + qs,
+    method: 'GET',
+    headers: {
+      'User-Agent': 'FoodReviewApp/1.0',
+      'Referer': 'https://nominatim.openstreetmap.org/ui/search.html'
+    }
+  };
+
+  console.log('Calling Nominatim API with qs:', qs);
+  const r = https.request(options, (nominatimRes) => {
+    console.log('Nominatim response status:', nominatimRes.statusCode);
+    let data = '';
+    nominatimRes.on('data', (chunk) => data += chunk);
+    nominatimRes.on('end', () => {
+      console.log('Nominatim raw data length:', data.length);
+      if (nominatimRes.statusCode !== 200) {
+        console.error('Nominatim returned non-200 status:', nominatimRes.statusCode, 'data:', data.slice(0, 200));
+        return res.status(500).json({ error: 'Nominatim API returned status ' + nominatimRes.statusCode });
+      }
+      try {
+        const parsed = JSON.parse(data);
+        console.log('Parsed results count:', parsed.length);
+        const predictions = parsed.map(item => ({
+          description: item.display_name,
+          place_id: item.osm_id.toString(),
+          lat: item.lat,
+          lng: item.lon
+        }));
+        return res.json({ predictions });
+      } catch (e) {
+        console.error('Failed to parse Nominatim response:', e, 'data preview:', data.slice(0, 100));
+        return res.json({ predictions: [] });
+      }
+    });
+  });
+
+  r.on('error', (err) => {
+    console.error('Error calling Nominatim:', err);
+    return res.status(500).json({ error: 'Error calling Nominatim' });
+  });
+  r.end();
+});
+
 
 // Ensure uploads folder exists
 const uploadsDir = path.join(__dirname, 'uploads');
@@ -53,7 +128,7 @@ const upload = multer({ storage: storage });
 app.post('/upload', upload.single('file'), (req, res) => {
   console.log('/upload received file:', req.file && req.file.filename);
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-  const publicPath = '/uploads/' + req.file.filename;
+  const publicPath = req.file.filename;
   res.json({ path: publicPath });
 });
 
@@ -66,111 +141,221 @@ const db = mysql.createConnection({
 
 db.connect((err) => {
   if (err) {
-    console.log("Kết nối database thất bại:", err);
-    return;
+    console.error('DB connect error:', err);
+    process.exit(1);
   } else {
-    console.log("Kết nối MySQL thành công");
-
-    // Ensure users.avatar and users.dob columns exist - add if missing and migrate from 'avt'/'birth_date' if present
-    const ensureUsersColumns = () => {
-      // check for avatar/dob/birth_date/avt columns
-      const colsSql = `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'users'`;
-      db.query(colsSql, [db.config.database], (err, colsRes) => {
-        if (err) {
-          console.error('Failed to check users table columns:', err);
-          return;
-        }
-        const cols = (colsRes || []).map(r => (r.COLUMN_NAME || r.column_name || '').toLowerCase());
-
-        const hasAvatar = cols.includes('avatar');
-        const hasAvt = cols.includes('avt');
-        const hasDob = cols.includes('dob');
-        const hasBirthDate = cols.includes('birth_date');
-
-        // add avatar column if missing
-        if (!hasAvatar) {
-          db.query("ALTER TABLE users ADD COLUMN avatar VARCHAR(255)", (addErr) => {
-            if (addErr) console.error('Failed to add avatar column to users:', addErr);
-            else console.log('Added users.avatar column');
-
-            // if avt column exists, copy its values into avatar
-            if (hasAvt) {
-              db.query("UPDATE users SET avatar = avt WHERE avt IS NOT NULL", (copyErr) => {
-                if (copyErr) console.error('Failed to migrate avt -> avatar:', copyErr);
-                else console.log('Migrated users.avt -> users.avatar');
-              });
-            }
-          });
-        } else {
-          // avatar exists, but if avt exists and avatar is empty, copy
-          if (hasAvt) {
-            db.query("UPDATE users SET avatar = avt WHERE (avatar IS NULL OR avatar = '') AND (avt IS NOT NULL AND avt != '')", (copyErr) => {
-              if (copyErr) console.error('Failed to migrate avt -> avatar (existing avatar):', copyErr);
-              else console.log('Migrated users.avt -> users.avatar for empty avatar rows');
-            });
-          }
-        }
-
-        // add dob column if missing
-        if (!hasDob) {
-          db.query("ALTER TABLE users ADD COLUMN dob VARCHAR(255)", (addErr2) => {
-            if (addErr2) console.error('Failed to add dob column to users:', addErr2);
-            else console.log('Added users.dob column');
-
-            // if birth_date column exists (DATE), copy formatted value into dob
-            if (hasBirthDate) {
-              db.query("UPDATE users SET dob = DATE_FORMAT(birth_date, '%Y-%m-%d') WHERE birth_date IS NOT NULL", (copyErr2) => {
-                if (copyErr2) console.error('Failed to migrate birth_date -> dob:', copyErr2);
-                else console.log('Migrated users.birth_date -> users.dob');
-              });
-            }
-          });
-        } else {
-          // dob exists, but if birth_date exists and dob empty, copy
-          if (hasBirthDate) {
-            db.query("UPDATE users SET dob = DATE_FORMAT(birth_date, '%Y-%m-%d') WHERE (dob IS NULL OR dob = '') AND birth_date IS NOT NULL", (copyErr2) => {
-              if (copyErr2) console.error('Failed to migrate birth_date -> dob (existing dob):', copyErr2);
-              else console.log('Migrated users.birth_date -> users.dob for empty dob rows');
-            });
-          }
-        }
-      });
-    };
+    console.log('DB connected');
+    // call after DB connect
     ensureUsersColumns();
-
-    // Ensure admin user exists
-    const ensureAdminUser = () => {
-      db.query('SELECT id FROM users WHERE email = ? LIMIT 1', ['admin@gmail.com'], (err, results) => {
-        if (err) {
-          console.error('Error checking for admin user:', err);
-          return;
-        }
-        if (!results || results.length === 0) {
-          db.query('INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, ?)', ['Admin', 'admin@gmail.com', 'admin123', 'admin'], (insertErr) => {
-            if (insertErr) {
-              console.error('Error creating admin user:', insertErr);
-            } else {
-              console.log('Admin user created: admin@gmail.com / admin123');
-            }
-          });
-        } else {
-          console.log('Admin user already exists');
-        }
-      });
-    };
+    ensurePostsPriceColumn();
+    ensurePostsAddressColumns();
+    ensurePostsImageColumnCapacity();
     ensureAdminUser();
   }
 });
 
-app.get("/users", (req, res) => {
-  db.query("SELECT * FROM users", (err, result) => {
-    if (err) {
-      res.send(err);
+// removed nodemailer/email verification code - registration/login operate without email confirmation
+
+// Ensure posts.price column exists - add if missing
+const ensurePostsPriceColumn = () => {
+  const checkSql = `SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'posts' AND COLUMN_NAME = 'price' LIMIT 1`;
+  db.query(checkSql, [db.config.database], (checkErr, checkRes) => {
+    if (checkErr) {
+      console.error('Failed to check posts.price column:', checkErr);
+      return;
+    }
+    if (!checkRes || checkRes.length === 0) {
+      db.query("ALTER TABLE posts ADD COLUMN price VARCHAR(255)", (addErr) => {
+        if (addErr) console.error('Failed to add price column to posts:', addErr);
+        else console.log('Added posts.price column');
+      });
     } else {
-      res.json(result);
+      const dataType = String(checkRes[0].DATA_TYPE || '').toLowerCase();
+      const isStringType = dataType === 'varchar' || dataType === 'text' || dataType === 'longtext' || dataType === 'mediumtext';
+      if (isStringType) {
+        console.log('posts.price column already exists and supports text');
+        return;
+      }
+
+      db.query('ALTER TABLE posts MODIFY COLUMN price VARCHAR(255)', (alterErr) => {
+        if (alterErr) console.error('Failed to alter posts.price column to VARCHAR(255):', alterErr);
+        else console.log(`Altered posts.price from ${dataType} to VARCHAR(255)`);
+      });
     }
   });
-});
+};
+
+// Ensure posts.image can store long JSON arrays/URLs from multiple uploads.
+const ensurePostsImageColumnCapacity = () => {
+  const checkSql = `SELECT DATA_TYPE, CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'posts' AND COLUMN_NAME = 'image' LIMIT 1`;
+  db.query(checkSql, [db.config.database], (checkErr, checkRes) => {
+    if (checkErr) {
+      console.error('Failed to check posts.image column type:', checkErr);
+      return;
+    }
+
+    if (!checkRes || checkRes.length === 0) {
+      // Column does not exist; keep current behavior and let insert errors surface.
+      console.warn('posts.image column not found while checking capacity');
+      return;
+    }
+
+    const dataType = String(checkRes[0].DATA_TYPE || '').toLowerCase();
+    const maxLen = Number(checkRes[0].CHARACTER_MAXIMUM_LENGTH || 0);
+    const shouldAlter = dataType === 'varchar' && maxLen > 0 && maxLen < 2048;
+
+    if (!shouldAlter) {
+      console.log(`posts.image column type is ${dataType}${maxLen ? `(${maxLen})` : ''}`);
+      return;
+    }
+
+    db.query('ALTER TABLE posts MODIFY COLUMN image TEXT', (alterErr) => {
+      if (alterErr) {
+        console.error('Failed to alter posts.image to TEXT:', alterErr);
+      } else {
+        console.log('Altered posts.image column to TEXT');
+      }
+    });
+  });
+};
+
+// Ensure posts.address, lat, lng columns exist - add if missing
+const ensurePostsAddressColumns = () => {
+  const columns = ['address', 'lat', 'lng'];
+  columns.forEach(col => {
+    const checkSql = `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'posts' AND COLUMN_NAME = ? LIMIT 1`;
+    db.query(checkSql, [db.config.database, col], (checkErr, checkRes) => {
+      if (checkErr) {
+        console.error(`Failed to check posts.${col} column:`, checkErr);
+        return;
+      }
+      if (!checkRes || checkRes.length === 0) {
+        let alterSql;
+        if (col === 'address') alterSql = "ALTER TABLE posts ADD COLUMN address TEXT";
+        else if (col === 'lat') alterSql = "ALTER TABLE posts ADD COLUMN lat DOUBLE";
+        else if (col === 'lng') alterSql = "ALTER TABLE posts ADD COLUMN lng DOUBLE";
+        db.query(alterSql, (addErr) => {
+          if (addErr) console.error(`Failed to add ${col} column to posts:`, addErr);
+          else console.log(`Added posts.${col} column`);
+        });
+      } else {
+        console.log(`posts.${col} column already exists`);
+      }
+    });
+  });
+};
+
+// Ensure users.avatar and users.dob columns exist - add if missing and migrate from 'avt'/'birth_date' if present
+const ensureUsersColumns = () => {
+  // check for avatar/dob/birth_date/avt columns
+  const colsSql = `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'users'`;
+  db.query(colsSql, [db.config.database], (err, colsRes) => {
+    if (err) {
+      console.error('Failed to check users table columns:', err);
+      return;
+    }
+    const cols = (colsRes || []).map(r => (r.COLUMN_NAME || r.column_name || '').toLowerCase());
+
+    const hasAvatar = cols.includes('avatar');
+    const hasAvt = cols.includes('avt');
+    const hasDob = cols.includes('dob');
+    const hasBirthDate = cols.includes('birth_date');
+    const hasEmailVerified = cols.includes('email_verified');
+
+    // add avatar column if missing
+    if (!hasAvatar) {
+      db.query("ALTER TABLE users ADD COLUMN avatar VARCHAR(255)", (addErr) => {
+        if (addErr) console.error('Failed to add avatar column to users:', addErr);
+        else console.log('Added users.avatar column');
+
+        // if avt column exists, copy its values into avatar
+        if (hasAvt) {
+          db.query("UPDATE users SET avatar = avt WHERE avt IS NOT NULL", (copyErr) => {
+            if (copyErr) console.error('Failed to migrate avt -> avatar:', copyErr);
+            else console.log('Migrated users.avt -> users.avatar');
+          });
+        }
+      });
+    } else {
+      // avatar exists, but if avt exists and avatar is empty, copy
+      if (hasAvt) {
+        db.query("UPDATE users SET avatar = avt WHERE (avatar IS NULL OR avatar = '') AND (avt IS NOT NULL AND avt != '')", (copyErr) => {
+          if (copyErr) console.error('Failed to migrate avt -> avatar (existing avatar):', copyErr);
+          else console.log('Migrated users.avt -> users.avatar for empty avatar rows');
+        });
+      }
+    }
+
+    // add dob column if missing
+    if (!hasDob) {
+      db.query("ALTER TABLE users ADD COLUMN dob VARCHAR(255)", (addErr2) => {
+        if (addErr2) console.error('Failed to add dob column to users:', addErr2);
+        else console.log('Added users.dob column');
+
+        // if birth_date column exists (DATE), copy formatted value into dob
+        if (hasBirthDate) {
+          db.query("UPDATE users SET dob = DATE_FORMAT(birth_date, '%Y-%m-%d') WHERE birth_date IS NOT NULL", (copyErr2) => {
+            if (copyErr2) console.error('Failed to migrate birth_date -> dob:', copyErr2);
+            else console.log('Migrated users.birth_date -> users.dob');
+          });
+        }
+      });
+    } else {
+      // dob exists, but if birth_date exists and dob empty, copy
+      if (hasBirthDate) {
+        db.query("UPDATE users SET dob = DATE_FORMAT(birth_date, '%Y-%m-%d') WHERE (dob IS NULL OR dob = '') AND birth_date IS NOT NULL", (copyErr2) => {
+          if (copyErr2) console.error('Failed to migrate birth_date -> dob (existing dob):', copyErr2);
+          else console.log('Migrated users.birth_date -> users.dob for empty dob rows');
+        });
+      }
+    }
+
+    // add email_verified column if missing
+    if (!hasEmailVerified) {
+      db.query("ALTER TABLE users ADD COLUMN email_verified TINYINT(1) DEFAULT 1", (addErr3) => {
+        if (addErr3) console.error('Failed to add email_verified column to users:', addErr3);
+        else console.log('Added users.email_verified column');
+      });
+    }
+  });
+};
+
+// Ensure admin user exists
+const ensureAdminUser = () => {
+  db.query('SELECT id, password, role FROM users WHERE email = ? LIMIT 1', ['admin@gmail.com'], (err, results) => {
+    if (err) {
+      console.error('Error checking for admin user:', err);
+      return;
+    }
+    if (!results || results.length === 0) {
+      db.query('INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, ?)', ['Admin', 'admin@gmail.com', 'admin123', 'admin'], (insertErr) => {
+        if (insertErr) {
+          console.error('Error creating admin user:', insertErr);
+        } else {
+          console.log('Admin user created: admin@gmail.com / admin123');
+        }
+      });
+    } else {
+      const row = results[0];
+      if (row.password !== 'admin123' || (row.role || '').toLowerCase() != 'admin') {
+        db.query('UPDATE users SET password = ?, role = ?, email_verified = 1 WHERE email = ?', ['admin123', 'admin', 'admin@gmail.com'], (updateErr) => {
+          if (updateErr) {
+            console.error('Error updating admin user:', updateErr);
+          } else {
+            console.log('Admin user updated: admin@gmail.com / admin123');
+          }
+        });
+      } else {
+        db.query('UPDATE users SET email_verified = 1 WHERE email = ?', ['admin@gmail.com'], (updateErr2) => {
+          if (updateErr2) console.error('Error updating admin verification:', updateErr2);
+        });
+        console.log('Admin user already exists');
+      }
+    }
+  });
+};
+
+// email verification endpoints removed
 
 // Add registration endpoint
 app.post('/users', (req, res) => {
@@ -181,9 +366,10 @@ app.post('/users', (req, res) => {
     return res.status(400).json({ error: 'Missing name, email, or password' });
   }
 
-  const userRole = role || 'user'; // default to 'user' if not provided
+  // Removed email verification check - allow direct registration
 
-  const query = 'INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, ?)';
+  const userRole = role || 'user'; // default to 'user' if not provided
+  const query = 'INSERT INTO users (name, email, password, role, email_verified) VALUES (?, ?, ?, ?, 1)';
   db.query(query, [name, email, password, userRole], (err, result) => {
     if (err) {
       console.error('DB insert error:', err);
@@ -203,7 +389,7 @@ app.post('/login', (req, res) => {
     return res.status(400).json({ success: false, error: 'Missing email or password' });
   }
 
-  const query = 'SELECT id, name, email, password, avatar, role FROM users WHERE email = ? LIMIT 1';
+  const query = 'SELECT id, name, email, password, avatar, role, email_verified FROM users WHERE email = ? LIMIT 1';
   db.query(query, [email], (err, results) => {
     if (err) {
       console.error('DB select error:', err);
@@ -215,6 +401,7 @@ app.post('/login', (req, res) => {
     }
 
     const user = results[0];
+    // Removed email verification check - allow login without verification
     // Note: passwords stored in plaintext in this simple example
     if (user.password === password) {
       // do not return password
@@ -225,18 +412,31 @@ app.post('/login', (req, res) => {
   });
 });
 
+// List users for admin screens (exclude password)
+app.get('/users', (req, res) => {
+  db.query('SELECT id, name, email, avatar, role, dob, created_at FROM users ORDER BY id DESC', (err, results) => {
+    if (err) {
+      console.error('DB select users error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+    return res.json(results || []);
+  });
+});
+
 // Add posts endpoints: GET /posts and POST /posts
 app.get('/posts', (req, res) => {
   console.log('GET /posts');
   const search = req.query.search;
+  // Allow development/testing to fetch all posts (including pending) by passing ?all=1 or ?all=true
+  const showAll = req.query.all === '1' || String(req.query.all).toLowerCase() === 'true';
   let query = `SELECT p.*, u.name as user_name, u.email as user_email, u.avatar as user_avatar FROM posts p LEFT JOIN users u ON p.user_id = u.id`;
   let params = [];
   if (search && search.trim()) {
     const searchTerm = '%' + search.trim() + '%';
-    query += ` WHERE (p.food_name LIKE ? OR p.restaurant_name LIKE ? OR p.price LIKE ? OR u.name LIKE ?) AND p.status = 'approved'`;
+    query += ` WHERE (p.food_name LIKE ? OR p.restaurant_name LIKE ? OR p.price LIKE ? OR u.name LIKE ?)` + (showAll ? '' : ` AND p.status = 'approved'`);
     params = [searchTerm, searchTerm, searchTerm, searchTerm];
   } else {
-    query += ` WHERE p.status = 'approved'`;
+    query += showAll ? '' : ` WHERE p.status = 'approved'`;
   }
   query += ` ORDER BY p.created_at DESC`;
   db.query(query, params, (err, results) => {
@@ -244,7 +444,34 @@ app.get('/posts', (req, res) => {
       console.error('DB select posts error:', err);
       return res.status(500).json({ error: 'Database error' });
     }
-    res.json(results);
+    // Normalize image and avatar URLs
+    const normalizedResults = (results || []).map(post => {
+      const normalized = { ...post };
+      if (normalized.image && typeof normalized.image === 'string') {
+        // If it's a JSON array, parse it
+        try {
+          const images = JSON.parse(normalized.image);
+          if (Array.isArray(images)) {
+            normalized.image = images.map(img => {
+              if (typeof img === 'string' && !img.startsWith('http') && !img.includes('://')) {
+                return 'http://192.168.0.103:3000/uploads/' + img;
+              }
+              return img;
+            });
+          }
+        } catch (e) {
+          // If it's a single string filename
+          if (!normalized.image.startsWith('http') && !normalized.image.includes('://')) {
+            normalized.image = 'http://192.168.0.103:3000/uploads/' + normalized.image;
+          }
+        }
+      }
+      if (normalized.user_avatar && typeof normalized.user_avatar === 'string' && !normalized.user_avatar.startsWith('http') && !normalized.user_avatar.includes('://')) {
+        normalized.user_avatar = 'http://192.168.0.103:3000/uploads/' + normalized.user_avatar;
+      }
+      return normalized;
+    });
+    res.json(normalizedResults);
   });
 });
 
@@ -321,47 +548,30 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-// Ensure posts.price column exists - add if missing
-const ensurePostsPriceColumn = () => {
-  const checkSql = `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'posts' AND COLUMN_NAME = 'price' LIMIT 1`;
-  db.query(checkSql, [db.config.database], (checkErr, checkRes) => {
-    if (checkErr) {
-      console.error('Failed to check posts.price column:', checkErr);
-      return;
-    }
-    if (!checkRes || checkRes.length === 0) {
-      db.query("ALTER TABLE posts ADD COLUMN price VARCHAR(255)", (addErr) => {
-        if (addErr) console.error('Failed to add price column to posts:', addErr);
-        else console.log('Added posts.price column');
-      });
-    } else {
-      console.log('posts.price column already exists');
-    }
-  });
-};
-
-// call after DB connect
-ensurePostsPriceColumn();
 
 app.post('/posts', (req, res) => {
-  console.log('POST /posts body:', req.body);
-  const { user_id, restaurant_name, food_name, rating, content, image, price } = req.body;
+  const { user_id, restaurant_name, food_name, rating, content, image, price, address, lat, lng } = req.body;
 
   if (!user_id || !restaurant_name || !food_name) {
     return res.status(400).json({ error: 'Missing required fields: user_id, restaurant_name, food_name' });
   }
 
-  // If client sent a relative upload path like '/uploads/xxx', convert to absolute URL
-  let imageToStore = image || null;
-  try {
-    if (imageToStore && typeof imageToStore === 'string' && imageToStore.startsWith('/')) {
-      const host = req.get('host');
-      const protocol = req.protocol;
-      imageToStore = `${protocol}://${host}${imageToStore}`;
-    }
-  } catch (e) {
-    console.error('Error normalizing image path:', e);
+  // Ensure image is stored as a single string value in the DB.
+  let imageToStore = null;
+  if (typeof image === 'string') {
+    imageToStore = image;
+  } else if (image !== undefined && image !== null) {
+    imageToStore = JSON.stringify(image);
   }
+
+  const safeImageValue = (imageToStore === undefined || imageToStore === null)
+    ? null
+    : (typeof imageToStore === 'string' ? imageToStore : JSON.stringify(imageToStore));
+  console.log('POST /posts image param:', {
+    type: typeof image,
+    isArray: Array.isArray(image),
+    storedType: typeof safeImageValue,
+  });
 
   // Normalize price to string or null
   let priceToStore = null;
@@ -373,11 +583,84 @@ app.post('/posts', (req, res) => {
     console.error('Error normalizing price:', e);
   }
 
-  const query = 'INSERT INTO posts (user_id, restaurant_name, food_name, rating, content, image, price, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)';
-  db.query(query, [user_id, restaurant_name, food_name, rating || null, content || null, imageToStore || null, priceToStore || null, 'pending'], (err, result) => {
+  const values = [
+    user_id,
+    restaurant_name,
+    food_name,
+    rating || null,
+    content || null,
+    safeImageValue,
+    priceToStore || null,
+    'pending',
+    address || null,
+    lat || null,
+    lng || null
+  ];
+  console.log('POST /posts values types:', values.map(v => (v === null ? 'null' : typeof v)));
+  console.log('POST /posts image value preview:',
+    safeImageValue && typeof safeImageValue === 'string'
+      ? safeImageValue.slice(0, 60)
+      : safeImageValue
+  );
+
+  const query = 'INSERT INTO posts (user_id, restaurant_name, food_name, rating, content, image, price, status, address, lat, lng) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
+  db.query(query, values, (err, result) => {
     if (err) {
+      // Be forgiving when legacy schemas still have short VARCHAR columns.
+      if (err.code === 'ER_DATA_TOO_LONG' || err.code === 'WARN_DATA_TRUNCATED') {
+        const compactImage = Array.isArray(image)
+          ? (image.length > 0 ? String(image[0]) : null)
+          : (typeof image === 'string' ? image : null);
+        const safeCompactImage = compactImage && compactImage.length > 1000
+          ? compactImage.slice(0, 1000)
+          : compactImage;
+        const compactContent = (content && String(content).length > 2000)
+          ? String(content).slice(0, 2000)
+          : (content || null);
+
+        const compactPrice = (typeof priceToStore === 'string' && priceToStore.length > 255)
+          ? priceToStore.slice(0, 255)
+          : (priceToStore || null);
+
+        const fallbackValues = [
+          user_id,
+          restaurant_name,
+          food_name,
+          rating || null,
+          compactContent,
+          safeCompactImage,
+          compactPrice,
+          'pending',
+          address || null,
+          lat || null,
+          lng || null,
+        ];
+
+        return db.query(query, fallbackValues, (retryErr, retryResult) => {
+          if (retryErr) {
+            console.error('DB insert post retry error:', retryErr);
+            return res.status(500).json({
+              error: 'Database error',
+              code: retryErr.code,
+              errno: retryErr.errno,
+              sqlState: retryErr.sqlState,
+              sqlMessage: retryErr.sqlMessage,
+            });
+          }
+          return res.status(201).json({ id: retryResult.insertId, warning: 'Post saved with compact image/content data' });
+        });
+      }
+
       console.error('DB insert post error:', err);
-      return res.status(500).json({ error: 'Database error' });
+      // Send back the actual SQL error to the client for easier debugging
+      return res.status(500).json({
+        error: 'Database error',
+        code: err.code,
+        errno: err.errno,
+        sqlState: err.sqlState,
+        sqlMessage: err.sqlMessage,
+        sql: err.sql,
+      });
     }
     res.status(201).json({ id: result.insertId });
   });
@@ -569,69 +852,64 @@ app.put('/users/:id/avatar', upload.single('file'), (req, res) => {
 
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
-  // Build public path and absolute URL
-  const publicPath = '/uploads/' + req.file.filename;
-  try {
-    const host = req.get('host');
-    const protocol = req.protocol;
-    const absoluteUrl = `${protocol}://${host}${publicPath}`;
+  // Store just the filename
+  const filename = req.file.filename;
 
-    // First get existing avatar to delete old file if applicable
-    db.query('SELECT avatar FROM users WHERE id = ? LIMIT 1', [userId], (err, results) => {
-      if (err) {
-        console.error('DB select user avatar error:', err);
+  // First get existing avatar to delete old file if applicable
+  db.query('SELECT avatar FROM users WHERE id = ? LIMIT 1', [userId], (err, results) => {
+    if (err) {
+      console.error('DB select user avatar error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+
+    let oldAvatar = null;
+    if (results && results[0]) oldAvatar = results[0].avatar;
+
+    // Update DB with new avatar filename
+    db.query('UPDATE users SET avatar = ? WHERE id = ?', [filename, userId], (err2, result2) => {
+      if (err2) {
+        console.error('DB update avatar error:', err2);
         return res.status(500).json({ error: 'Database error' });
       }
 
-      let oldAvatar = null;
-      if (results && results[0]) oldAvatar = results[0].avatar;
-
-      // Update DB with new avatar absolute URL
-      db.query('UPDATE users SET avatar = ? WHERE id = ?', [absoluteUrl, userId], (err2, result2) => {
-        if (err2) {
-          console.error('DB update avatar error:', err2);
-          return res.status(500).json({ error: 'Database error' });
-        }
-
-        // Attempt to remove old avatar file if it was in uploads
-        try {
-          if (oldAvatar && typeof oldAvatar === 'string') {
-            let filename = null;
-            if (oldAvatar.startsWith('/uploads/')) {
-              filename = oldAvatar.replace('/uploads/', '');
-            } else {
-              try {
-                const url = new URL(oldAvatar);
-                if (url.pathname && url.pathname.startsWith('/uploads/')) {
-                  filename = url.pathname.replace('/uploads/', '');
-                }
-              } catch (e) {
-                // not a valid URL
+      // Attempt to remove old avatar file if it was in uploads
+      try {
+        if (oldAvatar && typeof oldAvatar === 'string') {
+          let oldFilename = null;
+          if (oldAvatar.startsWith('/uploads/')) {
+            oldFilename = oldAvatar.replace('/uploads/', '');
+          } else if (!oldAvatar.includes('://')) {
+            // If it's just a filename
+            oldFilename = oldAvatar;
+          } else {
+            try {
+              const url = new URL(oldAvatar);
+              if (url.pathname && url.pathname.startsWith('/uploads/')) {
+                oldFilename = url.pathname.replace('/uploads/', '');
               }
-            }
-
-            if (filename) {
-              const fullPath = path.join(uploadsDir, filename);
-              fs.unlink(fullPath, (fsErr) => {
-                if (fsErr) {
-                  console.error('Failed to delete old avatar file:', fsErr);
-                } else {
-                  console.log('Deleted old avatar file:', fullPath);
-                }
-              });
+            } catch (e) {
+              // not a valid URL
             }
           }
-        } catch (e) {
-          console.error('Error while deleting old avatar file:', e);
-        }
 
-        return res.json({ success: true, avatar: absoluteUrl });
-      });
+          if (oldFilename) {
+            const fullPath = path.join(uploadsDir, oldFilename);
+            fs.unlink(fullPath, (fsErr) => {
+              if (fsErr) {
+                console.error('Failed to delete old avatar file:', fsErr);
+              } else {
+                console.log('Deleted old avatar file:', fullPath);
+              }
+            });
+          }
+        }
+      } catch (e) {
+        console.error('Error while deleting old avatar file:', e);
+      }
+
+      return res.json({ success: true, avatar: filename });
     });
-  } catch (e) {
-    console.error('Error constructing avatar URL:', e);
-    return res.status(500).json({ error: 'Server error' });
-  }
+  });
 });
 
 // Update user avatar by providing path/url in JSON body: { path: '/uploads/xxx' }
@@ -642,14 +920,9 @@ app.post('/users/:id/avatar_path', (req, res) => {
   if (!p) return res.status(400).json({ error: 'Missing path in body' });
 
   let avatarToStore = p;
-  try {
-    if (typeof avatarToStore === 'string' && avatarToStore.startsWith('/')) {
-      const host = req.get('host');
-      const protocol = req.protocol;
-      avatarToStore = `${protocol}://${host}${avatarToStore}`;
-    }
-  } catch (e) {
-    console.error('Error normalizing avatar path:', e);
+  // If it's a full path like /uploads/filename, extract just filename
+  if (typeof avatarToStore === 'string' && avatarToStore.startsWith('/uploads/')) {
+    avatarToStore = avatarToStore.replace('/uploads/', '');
   }
 
   db.query('SELECT avatar FROM users WHERE id = ? LIMIT 1', [userId], (err, results) => {
@@ -669,7 +942,10 @@ app.post('/users/:id/avatar_path', (req, res) => {
         if (oldAvatar && typeof oldAvatar === 'string') {
           let filename = null;
           if (oldAvatar.startsWith('/uploads/')) filename = oldAvatar.replace('/uploads/', '');
-          else {
+          else if (!oldAvatar.includes('://')) {
+            // If it's just a filename
+            filename = oldAvatar;
+          } else {
             try {
               const url = new URL(oldAvatar);
               if (url.pathname && url.pathname.startsWith('/uploads/')) filename = url.pathname.replace('/uploads/', '');
@@ -860,6 +1136,81 @@ app.get('/admin/posts', (req, res) => {
   });
 });
 
+// Admin guard for management/statistics endpoints
+const requireAdmin = (req, res, next) => {
+  const userId = req.get('x-user-id') || req.query.user_id;
+  if (!userId) {
+    return res.status(401).json({ error: 'Missing user_id' });
+  }
+  db.query('SELECT role FROM users WHERE id = ? LIMIT 1', [userId], (err, results) => {
+    if (err) {
+      console.error('DB select role error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+    if (!results || results.length == 0) {
+      return res.status(401).json({ error: 'Invalid user' });
+    }
+    const role = (results[0].role || '').toString().toLowerCase();
+    if (role != 'admin') {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    return next();
+  });
+};
+
+// Admin route to get all restaurants with aggregated sources
+app.get('/admin/restaurants', requireAdmin, (req, res) => {
+  console.log('GET /admin/restaurants');
+  const sql = `
+    SELECT
+      r.id,
+      r.name,
+      r.address,
+      GROUP_CONCAT(DISTINCT rs.source SEPARATOR ', ') AS sources,
+      MAX(rs.rating) AS rating,
+      SUM(rs.total_reviews) AS total_reviews
+    FROM restaurants r
+    LEFT JOIN restaurant_sources rs ON rs.restaurant_id = r.id
+    GROUP BY r.id, r.name, r.address
+    ORDER BY rating DESC, total_reviews DESC
+  `;
+  db.query(sql, (err, results) => {
+    if (err) {
+      console.error('DB select admin restaurants error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+    res.json(results);
+  });
+});
+
+// Admin route to get reviews for a restaurant
+app.get('/admin/restaurants/:id/reviews', requireAdmin, (req, res) => {
+  const restaurantId = Number(req.params.id);
+  if (!Number.isInteger(restaurantId) || restaurantId <= 0) {
+    return res.status(400).json({ error: 'Invalid restaurant id' });
+  }
+
+  const sql = `
+    SELECT id, restaurant_id, reviewer_name, content, review_time
+    FROM reviews
+    WHERE restaurant_id = ?
+    ORDER BY id DESC
+    LIMIT 200
+  `;
+
+  db.query(sql, [restaurantId], (err, results) => {
+    if (err) {
+      // Some environments may not have the reviews table yet.
+      if (err.code === 'ER_NO_SUCH_TABLE') {
+        return res.json([]);
+      }
+      console.error('DB select restaurant reviews error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+    return res.json(results || []);
+  });
+});
+
 // Approve a post
 app.post('/admin/posts/:id/approve', (req, res) => {
   const id = req.params.id;
@@ -964,6 +1315,231 @@ app.delete('/admin/posts/:id', (req, res) => {
   });
 });
 
-app.listen(3000, () => {
-  console.log("Server chạy tại http://localhost:3000");
+// Stats endpoints
+app.get('/stats/posts/count', (req, res) => {
+  const { start_date, end_date } = req.query;
+  let sql = 'SELECT COUNT(*) as count FROM posts';
+  const params = [];
+  if (start_date || end_date) {
+    sql += ' WHERE';
+    if (start_date) {
+      sql += ' created_at >= ?';
+      params.push(start_date);
+    }
+    if (end_date) {
+      if (start_date) sql += ' AND';
+      sql += ' created_at <= ?';
+      params.push(end_date + ' 23:59:59');
+    }
+  }
+  db.query(sql, params, (err, results) => {
+    if (err) {
+      console.error('DB count posts error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+    res.json({ count: results[0].count });
+  });
 });
+
+app.get('/stats/users/count', (req, res) => {
+  const { start_date, end_date } = req.query;
+  let sql = 'SELECT COUNT(*) as count FROM users';
+  const params = [];
+  if (start_date || end_date) {
+    sql += ' WHERE';
+    if (start_date) {
+      sql += ' created_at >= ?';
+      params.push(start_date);
+    }
+    if (end_date) {
+      if (start_date) sql += ' AND';
+      sql += ' created_at <= ?';
+      params.push(end_date + ' 23:59:59');
+    }
+  }
+  db.query(sql, params, (err, results) => {
+    if (err) {
+      console.error('DB count users error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+    res.json({ count: results[0].count });
+  });
+});
+
+app.get('/stats/likes/count', (req, res) => {
+  const { start_date, end_date } = req.query;
+  let sql = 'SELECT COUNT(*) as count FROM likes';
+  const params = [];
+  if (start_date || end_date) {
+    sql += ' WHERE';
+    if (start_date) {
+      sql += ' created_at >= ?';
+      params.push(start_date);
+    }
+    if (end_date) {
+      if (start_date) sql += ' AND';
+      sql += ' created_at <= ?';
+      params.push(end_date + ' 23:59:59');
+    }
+  }
+  db.query(sql, params, (err, results) => {
+    if (err) {
+      console.error('DB count likes error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+    res.json({ count: results[0].count });
+  });
+});
+
+app.get('/stats/shares/count', (req, res) => {
+  // Assuming shares table exists, if not, return 0
+  const { start_date, end_date } = req.query;
+  let sql = 'SELECT COUNT(*) as count FROM shares';
+  const params = [];
+  if (start_date || end_date) {
+    sql += ' WHERE';
+    if (start_date) {
+      sql += ' created_at >= ?';
+      params.push(start_date);
+    }
+    if (end_date) {
+      if (start_date) sql += ' AND';
+      sql += ' created_at <= ?';
+      params.push(end_date + ' 23:59:59');
+    }
+  }
+  db.query(sql, params, (err, results) => {
+    if (err) {
+      console.error('DB count shares error:', err);
+      // If table doesn't exist, return 0
+      if (err.code === 'ER_NO_SUCH_TABLE') {
+        return res.json({ count: 0 });
+      }
+      return res.status(500).json({ error: 'Database error' });
+    }
+    res.json({ count: results[0].count });
+  });
+});
+
+// Helper to produce array of dates (YYYY-MM-DD) between two dates inclusive
+function dateRangeArray(startDateStr, endDateStr) {
+  const arr = [];
+  const start = new Date(startDateStr + 'T00:00:00');
+  const end = new Date(endDateStr + 'T00:00:00');
+  for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    arr.push(`${y}-${m}-${day}`);
+  }
+  return arr;
+}
+
+// Over-time endpoints: return list of { date: 'YYYY-MM-DD', count: N }
+app.get('/stats/:what/over-time', (req, res) => {
+  const what = req.params.what; // posts, users, likes, shares
+  const { start_date, end_date } = req.query;
+  if (!start_date || !end_date) return res.status(400).json({ error: 'Missing start_date or end_date (YYYY-MM-DD)' });
+
+  const tableMap = {
+    posts: 'posts',
+    users: 'users',
+    likes: 'likes',
+    shares: 'shares'
+  };
+
+  const table = tableMap[what];
+  if (!table) return res.status(404).json({ error: 'Unknown stats type' });
+
+  const sql = `SELECT DATE(created_at) as day, COUNT(*) as count FROM ${table} WHERE created_at >= ? AND created_at <= ? GROUP BY DATE(created_at) ORDER BY day ASC`;
+  const params = [start_date, end_date + ' 23:59:59'];
+
+  db.query(sql, params, (err, results) => {
+    if (err) {
+      console.error('DB over-time query error for', what, err);
+      // If shares table doesn't exist, return zeros series
+      if (err.code === 'ER_NO_SUCH_TABLE') {
+        const dates = dateRangeArray(start_date, end_date);
+        const out = dates.map(d => ({ date: d, count: 0 }));
+        return res.json({ data: out });
+      }
+      return res.status(500).json({ error: 'Database error' });
+    }
+
+    // Build map from results
+    const map = {};
+    (results || []).forEach(r => {
+      const key = (r.day instanceof Date) ? r.day.toISOString().split('T')[0] : (r.day || r.day);
+      map[key] = Number(r.count || 0);
+    });
+
+    const dates = dateRangeArray(start_date, end_date);
+    const out = dates.map(d => ({ date: d, count: map[d] || 0 }));
+    res.json({ data: out });
+  });
+});
+
+// Admin route to trigger crawling
+try {
+  const crawler = require('./crawl');
+  app.post('/admin/crawl', requireAdmin, async (req, res) => {
+    const { queries, options } = req.body || {};
+    if (!Array.isArray(queries) || queries.length === 0) {
+      return res.status(400).json({ error: 'Missing queries array' });
+    }
+
+    try {
+      const progress = await crawler.runCrawl(queries, options || {});
+      return res.json({ success: true, progress });
+    } catch (e) {
+      console.error('Admin crawl error:', e);
+      return res.status(500).json({ error: 'Crawl failed', message: e && e.message });
+    }
+  });
+} catch (e) {
+  console.warn('crawl helper not available:', e && e.message);
+}
+
+const { createChatbotEngine } = require('./chatbot_engine');
+const OpenAI = require('openai');
+const openai = process.env.OPENAI_API_KEY
+  ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
+  : null;
+if (!openai) {
+  console.warn('OPENAI_API_KEY is not configured; chatbot will use local fallback responses.');
+}
+const chatbotEngine = createChatbotEngine({
+  db,
+  openai,
+  model: process.env.OPENAI_MODEL || 'gpt-4o-mini'
+});
+
+// Chatbot endpoint
+app.get('/chatbot/search', async (req, res) => {
+  const q = req.query.q;
+  process.stdout.write('Chatbot endpoint called with q: ' + q + '\n');
+  if (!q) return res.json({ response: 'Bạn muốn ăn gì hôm nay? Hãy cho mình biết món, khu vực hoặc ngân sách nhé.' });
+  if (!q) return res.json({ response: 'Bạn muốn ăn gì? Hãy hỏi tôi về quán ăn ngon! 🍜' });
+
+  process.stdout.write('Calling search\n');
+  try {
+    const response = await chatbotEngine.search(q);
+    res.json({ response });
+  } catch (e) {
+    console.error('Chatbot error:', e);
+    process.stdout.write('Chatbot error: ' + e + '\n');
+    return res.json({ response: 'Có lỗi xảy ra, bạn thử lại sau nhé.' });
+    res.json({ response: 'Có lỗi xảy ra, thử lại sau nhé!' });
+  }
+});
+
+app.listen(3000, '0.0.0.0', () => {
+  console.log("Server chạy tại http://0.0.0.0:3000");
+});
+
+// Final 404 handler (log and return JSON)
+app.use((req, res) => {
+  console.log('Unhandled request (404):', req.method, req.originalUrl);
+  res.status(404).json({ error: 'Not Found' });
+});
+

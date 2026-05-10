@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'dart:io' show Platform;
 import 'api_service.dart';
 import 'register_page.dart';
 import 'login_page.dart';
@@ -13,6 +15,9 @@ import 'dart:async';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'admin_page.dart';
+import 'chatbot_page.dart';
+import 'package:app_links/app_links.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 void main() {
   runApp(MyApp());
@@ -22,9 +27,14 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Demo',
+      title: 'Food review',
       theme: ThemeData(
-        primarySwatch: Colors.blue,
+        useMaterial3: false,
+        colorSchemeSeed: const Color(0xFF6D28D9),
+        brightness: Brightness.light,
+        appBarTheme: const AppBarTheme(centerTitle: true),
+        iconTheme: IconThemeData(color: Colors.black),
+        fontFamily: GoogleFonts.roboto().fontFamily,
       ),
       home: HomePage(),
     );
@@ -37,8 +47,9 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  final api = ApiService();
+  late ApiService api;
   int _currentIndex = 0;
+  StreamSubscription? _deepLinkSubscription;
 
   // Likes state for feed
   final Map<int, int> _likeCounts = {};
@@ -51,7 +62,7 @@ class _HomePageState extends State<HomePage> {
   Future<List<dynamic>>? _postsFuture;
   // Keep last posts loaded in-memory for immediate UI updates
   List<dynamic>? _lastPosts;
-  // throttle refreshes to avoid tight refetch loops
+  // throttle refreshs to avoid tight refetch loops
   DateTime? _lastRefreshAt;
   final Duration _refreshThrottle = Duration(milliseconds: 800);
 
@@ -59,10 +70,14 @@ class _HomePageState extends State<HomePage> {
   final TextEditingController _searchController = TextEditingController();
   String _currentSearch = '';
 
+  // User state
+  Map<String, dynamic>? _user;
+
   @override
   void initState() {
     super.initState();
-    _postsFuture = api.getPosts();
+    _initApi();
+    // _postsFuture = api.getPosts(); // move to after init
     // listen for global post changes (created/deleted) to refresh feed
     _eventSub = eventStream.listen((e) {
       if (e == 'posts_changed') {
@@ -89,10 +104,55 @@ class _HomePageState extends State<HomePage> {
       }
     });
 
+    // Handle deep links for email verification (mobile only)
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      final appLinks = AppLinks();
+      _deepLinkSubscription = appLinks.uriLinkStream.listen((Uri? uri) {
+        if (uri != null) {
+          _handleDeepLink(uri.toString());
+        }
+      }, onError: (err) {
+        print('Deep link error: $err');
+      });
+    }
+
     // Check if user is admin and navigate accordingly
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkUserRole();
     });
+    _loadUser();
+  }
+
+  Future<void> _initApi() async {
+    // Assign a chained Future immediately so the UI shows a loading state
+    // while ApiService initializes and posts are fetched. This prevents
+    // the UI from treating a null future as "no posts" on first render.
+    final chained = ApiService.getInstance().then((inst) async {
+      api = inst;
+      // Try initial fetch
+      try {
+        var posts = await api.getPosts();
+        // If the server returned an empty list on first try, wait briefly and retry once.
+        if (posts.isEmpty) {
+          await Future.delayed(const Duration(milliseconds: 500));
+          posts = await api.getPosts();
+        }
+        return posts;
+      } catch (e) {
+        // Propagate error to UI
+        rethrow;
+      }
+    });
+
+    if (mounted) setState(() {
+      _postsFuture = chained;
+    });
+    // Await so that api is fully initialized for any synchronous callers later
+    try {
+      await chained;
+    } catch (_) {
+      // ignore; FutureBuilder will show the error
+    }
   }
 
   StreamSubscription<String>? _eventSub;
@@ -100,7 +160,33 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _eventSub?.cancel();
+    _deepLinkSubscription?.cancel();
     super.dispose();
+  }
+
+  void _handleDeepLink(String link) {
+    final uri = Uri.parse(link);
+    if (uri.scheme == 'thu-do-an') {
+      if (uri.host == 'verify-success') {
+        final email = uri.queryParameters['email'] ?? '';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Email xác nhận thành công! Vui lòng đăng ký tài khoản.'))
+        );
+        // Emit event to notify registration page
+        emitEvent('email_verified:$email');
+        // Update registration page to show email verified
+        if (mounted) {
+          setState(() {
+            // You can update state here if needed
+          });
+        }
+      } else if (uri.host == 'verify-failed') {
+        final error = uri.queryParameters['error'] ?? 'Unknown error';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Xác nhận email thất bại: $error'), backgroundColor: Colors.red)
+        );
+      }
+    }
   }
 
   Future<void> _fetchLikesForPosts(List<dynamic> posts) async {
@@ -244,11 +330,233 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+  String _normalizeImageUrl(String image) {
+    if (image.isEmpty) return '';
+    if (image.startsWith('http')) return image;
+    if (image.startsWith('/')) return api.baseUrl + image;
+    return api.baseUrl + '/' + image;
+  }
+
+  Widget _buildPostCard(Map<String, dynamic> p) {
+    final author = (p['user_name'] ?? 'Người dùng').toString();
+    final restaurant = (p['restaurant_name'] ?? '').toString();
+    final food = (p['food_name'] ?? '').toString();
+    final rating = p['rating']?.toString() ?? '';
+    final content = (p['content'] ?? '').toString();
+    final image = (p['image'] ?? '').toString();
+    final created = (p['created_at'] ?? '').toString();
+    final pid = p['id'] != null ? int.tryParse(p['id'].toString()) ?? 0 : 0;
+    final address = (p['address'] ?? '').toString();
+    final lat = p['lat'] != null ? double.tryParse(p['lat'].toString()) : null;
+    final lng = p['lng'] != null ? double.tryParse(p['lng'].toString()) : null;
+
+    String? authorAvatar;
+    if (p['user_avatar'] != null && p['user_avatar'].toString().isNotEmpty) {
+      final s = p['user_avatar'].toString();
+      authorAvatar = s.startsWith('http') ? s : (api.baseUrl + s);
+    }
+
+    final liked = _likedPostIds.contains(pid);
+    final likeCount = _likeCounts[pid] ?? 0;
+    final colorScheme = Theme.of(context).colorScheme;
+
+    // Parse images
+    List<String> imageUrls = [];
+    try {
+      final decoded = json.decode(image);
+      if (decoded is List) {
+        imageUrls = decoded.map((s) => _normalizeImageUrl(s.toString())).toList();
+      } else if (decoded is String) {
+        imageUrls = [_normalizeImageUrl(decoded)];
+      } else {
+        imageUrls = [_normalizeImageUrl(image)];
+      }
+    } catch (e) {
+      // fallback to old parsing
+      if (image.contains(',')) {
+        imageUrls = image.split(',').map((s) => _normalizeImageUrl(s.trim())).toList();
+      } else {
+        imageUrls = [_normalizeImageUrl(image)];
+      }
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 2),
+      child: Card(
+        elevation: 0,
+        color: Theme.of(context).colorScheme.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: Colors.black.withValues(alpha: 0.06)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 18,
+                    backgroundColor: colorScheme.primary.withValues(alpha: 0.10),
+                    backgroundImage: authorAvatar != null ? NetworkImage(authorAvatar) as ImageProvider : null,
+                    child: authorAvatar == null
+                        ? Text(author.isNotEmpty ? author[0].toUpperCase() : 'U', style: TextStyle(color: colorScheme.primary))
+                        : null,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(author, style: const TextStyle(fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 2),
+                        Text(created, style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () {},
+                    icon: Icon(Icons.more_horiz, color: Colors.grey.shade700),
+                    tooltip: 'Tuỳ chọn',
+                  ),
+                ],
+              ),
+            ),
+            if (imageUrls.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: _PostImageCarousel(imageUrls: imageUrls),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (restaurant.isNotEmpty || food.isNotEmpty)
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (restaurant.isNotEmpty)
+                          _Pill(
+                            icon: Icons.place_outlined,
+                            label: restaurant,
+                          ),
+                        if (food.isNotEmpty)
+                          _Pill(
+                            icon: Icons.restaurant_menu,
+                            label: food,
+                          ),
+                        if (p['price'] != null && p['price'].toString().isNotEmpty)
+                          _Pill(
+                            icon: Icons.payments_outlined,
+                            label: p['price'].toString(),
+                            tone: _PillTone.success,
+                          ),
+                      ],
+                    ),
+                  if (rating.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Icon(Icons.star_rounded, color: Colors.amber.shade700, size: 20),
+                        const SizedBox(width: 4),
+                        Text('$rating/5', style: const TextStyle(fontWeight: FontWeight.w700)),
+                      ],
+                    ),
+                  ],
+                  if (content.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      content,
+                      style: TextStyle(color: Colors.grey.shade900, height: 1.25),
+                    ),
+                  ],
+                  if (address.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    GestureDetector(
+                      onTap: () async {
+                        if (lat != null && lng != null) {
+                          final url = 'https://www.google.com/maps?q=$lat,$lng';
+                          if (await canLaunchUrl(Uri.parse(url))) {
+                            await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+                          }
+                        } else {
+                          final url = 'https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent(address)}';
+                          if (await canLaunchUrl(Uri.parse(url))) {
+                            await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+                          }
+                        }
+                      },
+                      child: Text(
+                        'Địa chỉ: $address',
+                        style: TextStyle(color: Colors.blue.shade700, fontSize: 14, decoration: TextDecoration.underline),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+              child: Row(
+                children: [
+                  _ActionChipButton(
+                    icon: liked ? Icons.favorite : Icons.favorite_border,
+                    label: likeCount.toString(),
+                    color: liked ? Colors.red : Colors.grey.shade700,
+                    onPressed: pid > 0 ? () => _toggleLike(pid) : null,
+                  ),
+                  const SizedBox(width: 8),
+                  _ActionChipButton(
+                    icon: Icons.mode_comment_outlined,
+                    label: 'Bình luận',
+                    onPressed: pid > 0
+                        ? () async {
+                            Navigator.of(context).push(MaterialPageRoute(builder: (_) => CommentsPage(postId: pid)));
+                          }
+                        : null,
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.share_outlined),
+                    onPressed: () async {
+                      if (pid <= 0) {
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Không có nội dung để chia sẻ')));
+                        return;
+                      }
+
+                      final postUrl = '${api.baseUrl}/posts/$pid';
+                      final titleParts = <String>[];
+                      if (restaurant.isNotEmpty) titleParts.add(restaurant);
+                      if (food.isNotEmpty) titleParts.add(food);
+                      final title = titleParts.join(' • ');
+                      final shareMessage = title.isNotEmpty
+                          ? '$title\n${content.isNotEmpty ? (content.length > 120 ? content.substring(0, 117) + '...' : content) + '\n' : ''}$postUrl'
+                          : postUrl;
+
+                      _showShareOptions(context, postUrl, shareMessage);
+                    },
+                    tooltip: 'Chia sẻ',
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSearchView() {
+    final colorScheme = Theme.of(context).colorScheme;
+
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(8.0),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
           child: TextField(
             controller: _searchController,
             onChanged: (query) {
@@ -256,11 +564,11 @@ class _HomePageState extends State<HomePage> {
             },
             decoration: InputDecoration(
               hintText: 'Tìm kiếm bài viết...',
-              prefixIcon: Icon(Icons.search),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8.0),
-                borderSide: BorderSide(color: Colors.grey),
-              ),
+              prefixIcon: const Icon(Icons.search),
+              filled: true,
+              fillColor: colorScheme.surface,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+              contentPadding: const EdgeInsets.symmetric(vertical: 14),
             ),
           ),
         ),
@@ -285,146 +593,17 @@ class _HomePageState extends State<HomePage> {
               // Ensure we fetch like counts (and whether current user liked) for displayed posts
               _maybeFetchLikes(displayPosts);
 
-               return ListView.builder(
+              if (displayPosts.isEmpty) {
+                return Center(
+                  child: Text('Chưa có bài viết nào', style: TextStyle(color: Colors.grey.shade700)),
+                );
+              }
+
+              return ListView.builder(
                 itemCount: displayPosts.length,
                 itemBuilder: (context, index) {
                   final p = displayPosts[index] as Map<String, dynamic>;
-                  final author = (p['user_name'] ?? 'Người dùng').toString();
-                  final restaurant = (p['restaurant_name'] ?? '').toString();
-                  final food = (p['food_name'] ?? '').toString();
-                  final rating = p['rating']?.toString() ?? '';
-                  final content = (p['content'] ?? '').toString();
-                  final image = (p['image'] ?? '').toString();
-                  final created = (p['created_at'] ?? '').toString();
-                  final pid = p['id'] != null ? int.tryParse(p['id'].toString()) ?? 0 : 0;
-
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ListTile(
-                        leading: Builder(builder: (_) {
-                          String? authorAvatar;
-                          if (p['user_avatar'] != null && p['user_avatar'].toString().isNotEmpty) {
-                            final s = p['user_avatar'].toString();
-                            authorAvatar = s.startsWith('http') ? s : (api.baseUrl + s);
-                          }
-                          return CircleAvatar(
-                            backgroundImage: authorAvatar != null ? NetworkImage(authorAvatar) as ImageProvider : null,
-                            child: authorAvatar == null ? Text(author.isNotEmpty ? author[0].toUpperCase() : 'U') : null,
-                          );
-                        }),
-                        title: Text(author, style: TextStyle(fontWeight: FontWeight.bold)),
-                        subtitle: Text(created),
-                        trailing: Icon(Icons.more_vert),
-                      ),
-
-                      if (image.isNotEmpty)
-                        AspectRatio(
-                          aspectRatio: 4 / 3,
-                          child: Builder(builder: (context) {
-                            // Normalize image URL robustly and print for debugging
-                            String finalImage;
-                            if (image.startsWith('http')) {
-                              finalImage = image;
-                            } else if (image.startsWith('/')) {
-                              finalImage = api.baseUrl + image;
-                            } else {
-                              finalImage = api.baseUrl + '/' + image;
-                            }
-                            // Debug log (check browser console)
-                            // ignore: avoid_print
-                            print('Displaying image URL: $finalImage');
-
-                            return Image.network(
-                              finalImage,
-                              fit: BoxFit.cover,
-                              width: double.infinity,
-                              loadingBuilder: (context, child, progress) {
-                                if (progress == null) return child;
-                                return Container(color: Colors.grey[200], child: Center(child: CircularProgressIndicator()));
-                              },
-                              errorBuilder: (context, error, stack) {
-                                // ignore: avoid_print
-                                print('Image.network error for $finalImage: $error');
-                                return Container(color: Colors.grey[200], child: Center(child: Icon(Icons.broken_image)));
-                              },
-                            );
-                          }),
-                        ),
-
-                      Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (restaurant.isNotEmpty || food.isNotEmpty)
-                              Row(children: [
-                                Expanded(child: Text('$restaurant • $food', style: TextStyle(fontWeight: FontWeight.bold))),
-                                if (p['price'] != null && p['price'].toString().isNotEmpty)
-                                  Text(p['price'].toString(), style: TextStyle(fontWeight: FontWeight.w600, color: Colors.green)),
-                              ]),
-                            if (rating.isNotEmpty) SizedBox(height: 6),
-                            if (rating.isNotEmpty) Text('Rating: $rating/5'),
-                            if (content.isNotEmpty) SizedBox(height: 8),
-                            if (content.isNotEmpty) Text(content),
-                          ],
-                        ),
-                      ),
-
-                      // actions row: like, comment, share
-                      Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        child: Row(
-                          children: [
-                            Builder(builder: (_) {
-                              final idv = p['id'];
-                              final pid = idv != null ? int.tryParse(idv.toString()) ?? 0 : 0;
-                              final liked = _likedPostIds.contains(pid);
-                              final count = _likeCounts[pid] ?? 0;
-                              return Row(
-                                children: [
-                                  IconButton(
-                                    icon: Icon(Icons.favorite, color: liked ? Colors.red : Colors.grey),
-                                    onPressed: pid > 0 ? () => _toggleLike(pid) : null,
-                                  ),
-                                  SizedBox(width: 4),
-                                  Text('$count'),
-                                ],
-                              );
-                            }),
-                            SizedBox(width: 16),
-                            IconButton(icon: Icon(Icons.comment_outlined), onPressed: () async {
-                              Navigator.of(context).push(MaterialPageRoute(builder: (_) => CommentsPage(postId: pid)));
-                            }),
-                            SizedBox(width: 8),
-                            IconButton(icon: Icon(Icons.share_outlined), onPressed: () async {
-                              // Build canonical post URL and a short share message
-                              final idv = p['id'];
-                              final pid = idv != null ? int.tryParse(idv.toString()) ?? 0 : 0;
-                              if (pid <= 0) {
-                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Không có nội dung để chia sẻ')));
-                                return;
-                              }
-
-                              final postUrl = '${api.baseUrl}/posts/$pid';
-                              final titleParts = <String>[];
-                              if (restaurant.isNotEmpty) titleParts.add(restaurant);
-                              if (food.isNotEmpty) titleParts.add(food);
-                              final title = titleParts.join(' • ');
-                              final shareMessage = title.isNotEmpty
-                                  ? '$title\n${content.isNotEmpty ? (content.length > 120 ? content.substring(0, 117) + '...' : content) + '\n' : ''}$postUrl'
-                                  : postUrl;
-
-                              _showShareOptions(context, postUrl, shareMessage);
-                            }),
-                          ],
-                        ),
-                      ),
-                      if (image.isNotEmpty) SizedBox(height: 8),
-                      if (image.isNotEmpty) Divider(),
-                      Divider(),
-                    ],
-                  );
+                  return _buildPostCard(p);
                 },
               );
             },
@@ -455,146 +634,17 @@ class _HomePageState extends State<HomePage> {
         // Ensure we fetch like counts (and whether current user liked) for displayed posts
         _maybeFetchLikes(displayPosts);
 
+        if (displayPosts.isEmpty) {
+          return Center(
+            child: Text('Chưa có bài viết nào', style: TextStyle(color: Colors.grey.shade700)),
+          );
+        }
+
          return ListView.builder(
           itemCount: displayPosts.length,
           itemBuilder: (context, index) {
             final p = displayPosts[index] as Map<String, dynamic>;
-            final author = (p['user_name'] ?? 'Người dùng').toString();
-            final restaurant = (p['restaurant_name'] ?? '').toString();
-            final food = (p['food_name'] ?? '').toString();
-            final rating = p['rating']?.toString() ?? '';
-            final content = (p['content'] ?? '').toString();
-            final image = (p['image'] ?? '').toString();
-            final created = (p['created_at'] ?? '').toString();
-            final pid = p['id'] != null ? int.tryParse(p['id'].toString()) ?? 0 : 0;
-
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                ListTile(
-                  leading: Builder(builder: (_) {
-                    String? authorAvatar;
-                    if (p['user_avatar'] != null && p['user_avatar'].toString().isNotEmpty) {
-                      final s = p['user_avatar'].toString();
-                      authorAvatar = s.startsWith('http') ? s : (api.baseUrl + s);
-                    }
-                    return CircleAvatar(
-                      backgroundImage: authorAvatar != null ? NetworkImage(authorAvatar) as ImageProvider : null,
-                      child: authorAvatar == null ? Text(author.isNotEmpty ? author[0].toUpperCase() : 'U') : null,
-                    );
-                  }),
-                  title: Text(author, style: TextStyle(fontWeight: FontWeight.bold)),
-                  subtitle: Text(created),
-                  trailing: Icon(Icons.more_vert),
-                ),
-
-                if (image.isNotEmpty)
-                  AspectRatio(
-                    aspectRatio: 4 / 3,
-                    child: Builder(builder: (context) {
-                      // Normalize image URL robustly and print for debugging
-                      String finalImage;
-                      if (image.startsWith('http')) {
-                        finalImage = image;
-                      } else if (image.startsWith('/')) {
-                        finalImage = api.baseUrl + image;
-                      } else {
-                        finalImage = api.baseUrl + '/' + image;
-                      }
-                      // Debug log (check browser console)
-                      // ignore: avoid_print
-                      print('Displaying image URL: $finalImage');
-
-                      return Image.network(
-                        finalImage,
-                        fit: BoxFit.cover,
-                        width: double.infinity,
-                        loadingBuilder: (context, child, progress) {
-                          if (progress == null) return child;
-                          return Container(color: Colors.grey[200], child: Center(child: CircularProgressIndicator()));
-                        },
-                        errorBuilder: (context, error, stack) {
-                          // ignore: avoid_print
-                          print('Image.network error for $finalImage: $error');
-                          return Container(color: Colors.grey[200], child: Center(child: Icon(Icons.broken_image)));
-                        },
-                      );
-                    }),
-                  ),
-
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (restaurant.isNotEmpty || food.isNotEmpty)
-                        Row(children: [
-                          Expanded(child: Text('$restaurant • $food', style: TextStyle(fontWeight: FontWeight.bold))),
-                          if (p['price'] != null && p['price'].toString().isNotEmpty)
-                            Text(p['price'].toString(), style: TextStyle(fontWeight: FontWeight.w600, color: Colors.green)),
-                        ]),
-                      if (rating.isNotEmpty) SizedBox(height: 6),
-                      if (rating.isNotEmpty) Text('Rating: $rating/5'),
-                      if (content.isNotEmpty) SizedBox(height: 8),
-                      if (content.isNotEmpty) Text(content),
-                    ],
-                  ),
-                ),
-
-                // actions row: like, comment, share
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Row(
-                    children: [
-                      Builder(builder: (_) {
-                        final idv = p['id'];
-                        final pid = idv != null ? int.tryParse(idv.toString()) ?? 0 : 0;
-                        final liked = _likedPostIds.contains(pid);
-                        final count = _likeCounts[pid] ?? 0;
-                        return Row(
-                          children: [
-                            IconButton(
-                              icon: Icon(Icons.favorite, color: liked ? Colors.red : Colors.grey),
-                              onPressed: pid > 0 ? () => _toggleLike(pid) : null,
-                            ),
-                            SizedBox(width: 4),
-                            Text('$count'),
-                          ],
-                        );
-                      }),
-                      SizedBox(width: 16),
-                      IconButton(icon: Icon(Icons.comment_outlined), onPressed: () async {
-                        Navigator.of(context).push(MaterialPageRoute(builder: (_) => CommentsPage(postId: pid)));
-                      }),
-                      SizedBox(width: 8),
-                      IconButton(icon: Icon(Icons.share_outlined), onPressed: () async {
-                        // Build canonical post URL and a short share message
-                        final idv = p['id'];
-                        final pid = idv != null ? int.tryParse(idv.toString()) ?? 0 : 0;
-                        if (pid <= 0) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Không có nội dung để chia sẻ')));
-                          return;
-                        }
-
-                        final postUrl = '${api.baseUrl}/posts/$pid';
-                        final titleParts = <String>[];
-                        if (restaurant.isNotEmpty) titleParts.add(restaurant);
-                        if (food.isNotEmpty) titleParts.add(food);
-                        final title = titleParts.join(' • ');
-                        final shareMessage = title.isNotEmpty
-                            ? '$title\n${content.isNotEmpty ? (content.length > 120 ? content.substring(0, 117) + '...' : content) + '\n' : ''}$postUrl'
-                            : postUrl;
-
-                        _showShareOptions(context, postUrl, shareMessage);
-                      }),
-                    ],
-                  ),
-                ),
-                if (image.isNotEmpty) SizedBox(height: 8),
-                if (image.isNotEmpty) Divider(),
-                Divider(),
-              ],
-            );
+            return _buildPostCard(p);
           },
         );
       },
@@ -603,24 +653,38 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 1,
-        title: Text('Food review', style: TextStyle(color: Colors.black, fontFamily: 'Roboto', fontWeight: FontWeight.bold)),
+        backgroundColor: colorScheme.surface,
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
+        title: const Text('Food review', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 0.2)),
         centerTitle: true,
         actions: [
-          IconButton(icon: Icon(Icons.add_box_outlined, color: Colors.black), onPressed: () {}),
-          IconButton(icon: Icon(Icons.favorite_border, color: Colors.black), onPressed: () {}),
-          IconButton(
-            icon: Icon(Icons.login, color: Colors.black),
-            onPressed: () {
-              Navigator.of(context).push(MaterialPageRoute(builder: (_) => LoginPage()));
-            },
-          ),
+          IconButton(icon: const Icon(Icons.add_box_outlined), onPressed: () async {
+            await Navigator.of(context).push(MaterialPageRoute(builder: (_) => CreatePostPage()));
+            _refreshPosts();
+          }),
+          IconButton(icon: const Icon(Icons.favorite_border), onPressed: () {}),
+          if (_user != null)
+            IconButton(
+              icon: const Icon(Icons.logout),
+              onPressed: _logout,
+              tooltip: 'Đăng xuất',
+            )
+          else
+            IconButton(
+              icon: const Icon(Icons.login),
+              onPressed: () {
+                Navigator.of(context).push(MaterialPageRoute(builder: (_) => LoginPage()));
+              },
+            ),
         ],
       ),
-      body: _currentIndex == 1 ? _buildSearchView() : _buildHomeView(),
+      backgroundColor: colorScheme.surfaceContainerLowest,
+      body: _currentIndex == 1 ? _buildSearchView() : (_currentIndex == 5 ? ChatbotPage() : _buildHomeView()),
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _currentIndex,
         onTap: (i) async {
@@ -677,11 +741,12 @@ class _HomePageState extends State<HomePage> {
             }
          },
         items: [
-          BottomNavigationBarItem(icon: Icon(Icons.home), label: ''),
-          BottomNavigationBarItem(icon: Icon(Icons.search), label: ''),
-          BottomNavigationBarItem(icon: Icon(Icons.add_box_outlined), label: ''),
-          BottomNavigationBarItem(icon: Icon(Icons.favorite_border), label: ''),
-          BottomNavigationBarItem(icon: Icon(Icons.person_outline), label: ''),
+          const BottomNavigationBarItem(icon: Icon(Icons.home_rounded), label: 'Home'),
+          const BottomNavigationBarItem(icon: Icon(Icons.search_rounded), label: 'Tìm'),
+          const BottomNavigationBarItem(icon: Icon(Icons.add_box_outlined), label: 'Tạo'),
+          const BottomNavigationBarItem(icon: Icon(Icons.favorite_border), label: 'Tim'),
+          const BottomNavigationBarItem(icon: Icon(Icons.person_outline), label: 'Bạn'),
+          const BottomNavigationBarItem(icon: Icon(Icons.chat), label: 'Chatbot'),
         ],
         type: BottomNavigationBarType.fixed,
       ),
@@ -747,12 +812,17 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _checkUserRole() async {
+    final allowAdminHomeOnce = await prefs.prefsGetString('allow_admin_home_once');
+    if (allowAdminHomeOnce == '1') {
+      await prefs.prefsRemove('allow_admin_home_once');
+    }
+
     final s = await prefs.prefsGetString('user');
     if (s != null) {
       try {
         final user = jsonDecode(s) as Map<String, dynamic>;
         final role = user['role'] as String? ?? '';
-        if (role.toLowerCase() == 'admin') {
+        if (role.toLowerCase() == 'admin' && allowAdminHomeOnce != '1') {
           // Navigate to admin page if the user is an admin
           Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => AdminPage()));
           return;
@@ -761,9 +831,274 @@ class _HomePageState extends State<HomePage> {
         // Handle error if needed
       }
     }
-    // For non-admin users, just load the regular home page
-    if (mounted) setState(() {
-      _postsFuture = api.getPosts();
+
+    // Ensure ApiService is initialized before calling getPosts to avoid
+    // a race where `api` is not yet assigned and _postsFuture remains null.
+    try {
+      final inst = await ApiService.getInstance();
+      api = inst;
+      if (mounted) setState(() {
+        _postsFuture = api.getPosts();
+      });
+    } catch (e) {
+      // initialization failed; _postsFuture remains whatever it was
+      // ignore and let the UI show the error if applicable
+      print('ApiService init failed in _checkUserRole: $e');
+    }
+  }
+
+  void _loadUser() async {
+    final s = await prefs.prefsGetString('user');
+    if (s != null) {
+      try {
+        final user = jsonDecode(s) as Map<String, dynamic>;
+        setState(() {
+          _user = user;
+        });
+      } catch (e) {
+        // Handle error if needed
+      }
+    }
+  }
+
+  Future<void> _logout() async {
+    final confirmed = await showDialog<bool>(context: context, builder: (c) {
+      return AlertDialog(
+        title: Text('Xác nhận'),
+        content: Text('Bạn có muốn đăng xuất?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(c).pop(false), child: Text('Hủy')),
+          TextButton(onPressed: () => Navigator.of(c).pop(true), child: Text('Đăng xuất')),
+        ],
+      );
     });
+
+    if (confirmed == true) {
+      await prefs.prefsRemove('user');
+      await prefs.prefsRemove('avatar');
+      setState(() {
+        _user = null;
+      });
+      // Optionally refresh posts or navigate
+      _refreshPosts();
+    }
+  }
+}
+
+enum _PillTone { neutral, success }
+
+class _Pill extends StatelessWidget {
+  const _Pill({required this.icon, required this.label, this.tone = _PillTone.neutral});
+
+  final IconData icon;
+  final String label;
+  final _PillTone tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final Color bg = tone == _PillTone.success ? Colors.green.withValues(alpha: 0.12) : colorScheme.primary.withValues(alpha: 0.08);
+    final Color fg = tone == _PillTone.success ? Colors.green.shade700 : colorScheme.primary;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: fg),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: fg, fontWeight: FontWeight.w600, fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PillClickable extends StatelessWidget {
+  const _PillClickable({required this.icon, required this.label, required this.onPressed});
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: onPressed,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: colorScheme.primary.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: colorScheme.primary),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: colorScheme.primary, fontWeight: FontWeight.w600, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionChipButton extends StatelessWidget {
+  const _ActionChipButton({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = color ?? Colors.grey.shade800;
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: onPressed,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 18, color: fg),
+            const SizedBox(width: 6),
+            Text(label, style: TextStyle(color: fg, fontWeight: FontWeight.w700, fontSize: 13)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PostImageCarousel extends StatefulWidget {
+  final List<String> imageUrls;
+
+  const _PostImageCarousel({required this.imageUrls});
+
+  @override
+  State<_PostImageCarousel> createState() => _PostImageCarouselState();
+}
+
+class _PostImageCarouselState extends State<_PostImageCarousel> {
+  late final PageController _controller;
+  int _pageIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = PageController();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final images = widget.imageUrls;
+    if (images.isEmpty) return const SizedBox.shrink();
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: AspectRatio(
+        aspectRatio: 4 / 3,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            PageView.builder(
+              controller: _controller,
+              itemCount: images.length,
+              onPageChanged: (index) => setState(() => _pageIndex = index),
+              itemBuilder: (context, index) {
+                final url = images[index];
+                return Image.network(
+                  url,
+                  fit: BoxFit.cover,
+                  width: double.infinity,
+                  loadingBuilder: (context, child, progress) {
+                    if (progress == null) return child;
+                    return Container(
+                      color: Colors.grey[200],
+                      child: const Center(child: CircularProgressIndicator()),
+                    );
+                  },
+                  errorBuilder: (context, error, stack) {
+                    return Container(
+                      color: Colors.grey[200],
+                      child: const Center(child: Icon(Icons.broken_image)),
+                    );
+                  },
+                );
+              },
+            ),
+            if (images.length > 1)
+              Positioned(
+                right: 10,
+                top: 10,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '${_pageIndex + 1}/${images.length}',
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                ),
+              ),
+            if (images.length > 1)
+              Positioned(
+                bottom: 8,
+                left: 0,
+                right: 0,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: List.generate(images.length, (i) {
+                    final active = i == _pageIndex;
+                    return AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      margin: const EdgeInsets.symmetric(horizontal: 3),
+                      width: active ? 10 : 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: active ? Colors.white : Colors.white70,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    );
+                  }),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 }

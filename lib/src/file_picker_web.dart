@@ -85,3 +85,75 @@ Future<Map<String, Object>?> pickImageBytes() async {
 
   return completer.future;
 }
+
+Future<List<Map<String, Object>>> pickMultipleImagesBytes() async {
+  final completer = Completer<List<Map<String, Object>>>();
+
+  final input = html.FileUploadInputElement();
+  input.accept = 'image/*';
+  input.multiple = true;
+
+  input.onChange.listen((event) {
+    final files = input.files;
+    if (files == null || files.isEmpty) {
+      completer.complete([]);
+      return;
+    }
+    final results = <Map<String, Object>>[];
+    int processed = 0;
+
+    for (final file in files) {
+      final reader = html.FileReader();
+      reader.onLoad.listen((e) {
+        final result = reader.result;
+        try {
+          Uint8List bytes;
+          if (result is ByteBuffer) {
+            bytes = result.asUint8List();
+          } else if (result is Uint8List) {
+            bytes = result;
+          } else if (result is List<int>) {
+            bytes = Uint8List.fromList(List<int>.from(result));
+          } else if (result is String) {
+            // data URL like: data:<mime>;base64,XXXXX
+            final dataUrl = result as String;
+            final commaIndex = dataUrl.indexOf(',');
+            if (commaIndex != -1) {
+              final base64Part = dataUrl.substring(commaIndex + 1);
+              bytes = base64Decode(base64Part);
+            } else {
+              completer.completeError('Unsupported data format');
+              return;
+            }
+          } else {
+            completer.completeError('Unsupported file result type: ${result.runtimeType}');
+            return;
+          }
+
+          results.add({'bytes': bytes, 'name': file.name});
+          processed++;
+          if (processed == files.length) {
+            completer.complete(results);
+          }
+        } catch (err) {
+          completer.completeError('Failed to decode file: $err');
+        }
+      });
+      reader.onError.listen((e) {
+        completer.completeError('Failed to read file');
+      });
+      // Use readAsArrayBuffer first; fallback to readAsDataUrl if needed by browser
+      try {
+        reader.readAsArrayBuffer(file);
+      } catch (e) {
+        // fallback
+        reader.readAsDataUrl(file);
+      }
+    }
+  });
+
+  // Trigger the file picker
+  input.click();
+
+  return completer.future;
+}

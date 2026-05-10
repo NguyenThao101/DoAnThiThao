@@ -13,7 +13,7 @@ class CommentsPage extends StatefulWidget {
 }
 
 class _CommentsPageState extends State<CommentsPage> {
-  final api = ApiService();
+  late ApiService api;
   List<dynamic> comments = [];
   bool loading = true;
   final TextEditingController _commentController = TextEditingController();
@@ -23,6 +23,11 @@ class _CommentsPageState extends State<CommentsPage> {
   @override
   void initState() {
     super.initState();
+    _initApi();
+  }
+
+  Future<void> _initApi() async {
+    api = await ApiService.getInstance();
     _loadComments();
   }
 
