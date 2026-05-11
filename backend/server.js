@@ -150,9 +150,51 @@ db.connect((err) => {
     ensurePostsPriceColumn();
     ensurePostsAddressColumns();
     ensurePostsImageColumnCapacity();
+    ensureSharesTable();
+    ensureNotificationsTable();
     ensureAdminUser();
   }
 });
+
+const ensureSharesTable = () => {
+  const sql = `
+    CREATE TABLE IF NOT EXISTS shares (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      post_id INT NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_shares_post_id (post_id),
+      INDEX idx_shares_user_id (user_id)
+    )
+  `;
+  db.query(sql, (err) => {
+    if (err) console.error('Failed to ensure shares table:', err);
+    else console.log('shares table ready');
+  });
+};
+
+const ensureNotificationsTable = () => {
+  const sql = `
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      actor_user_id INT NULL,
+      post_id INT NULL,
+      comment_id INT NULL,
+      type VARCHAR(50) NOT NULL,
+      message TEXT NOT NULL,
+      is_read TINYINT(1) DEFAULT 0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_notifications_user_id (user_id),
+      INDEX idx_notifications_is_read (is_read),
+      INDEX idx_notifications_post_id (post_id)
+    )
+  `;
+  db.query(sql, (err) => {
+    if (err) console.error('Failed to ensure notifications table:', err);
+    else console.log('notifications table ready');
+  });
+};
 
 // removed nodemailer/email verification code - registration/login operate without email confirmation
 
@@ -549,6 +591,102 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+function escapeRegex(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeMentionText(str) {
+  return String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\\u0111/g, 'd')
+    .replace(/\\u0110/g, 'd');
+}
+
+function getUserNameById(userId) {
+  return new Promise((resolve) => {
+    if (!userId) return resolve(null);
+    db.query('SELECT name FROM users WHERE id = ? LIMIT 1', [userId], (err, results) => {
+      if (err || !results || !results[0]) return resolve(null);
+      resolve(results[0].name ? String(results[0].name) : null);
+    });
+  });
+}
+
+function getPostSummary(postId) {
+  return new Promise((resolve) => {
+    if (!postId) return resolve(null);
+    db.query(
+      'SELECT id, user_id, restaurant_name, food_name FROM posts WHERE id = ? LIMIT 1',
+      [postId],
+      (err, results) => {
+        if (err || !results || !results[0]) return resolve(null);
+        resolve(results[0]);
+      }
+    );
+  });
+}
+
+function createNotification({ userId, actorUserId = null, postId = null, commentId = null, type, message }) {
+  return new Promise((resolve) => {
+    if (!userId || !type || !message) return resolve(null);
+    if (actorUserId && Number(actorUserId) === Number(userId) && type !== 'post_approved' && type !== 'post_rejected') {
+      return resolve(null);
+    }
+
+    const sql = `
+      INSERT INTO notifications (user_id, actor_user_id, post_id, comment_id, type, message)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `;
+    db.query(sql, [userId, actorUserId || null, postId || null, commentId || null, type, message], (err, result) => {
+      if (err) {
+        console.error('DB insert notification error:', err);
+        return resolve(null);
+      }
+      resolve(result.insertId);
+    });
+  });
+}
+
+async function notifyTaggedUsers({ content, actorUserId, postId, commentId }) {
+  if (!content) return;
+  const actorId = Number(actorUserId || 0);
+  const users = await new Promise((resolve) => {
+    db.query('SELECT id, name FROM users WHERE id <> ?', [actorId || 0], (err, rows) => {
+      if (err || !rows) return resolve([]);
+      resolve(rows);
+    });
+  });
+  if (!Array.isArray(users) || users.length === 0) return;
+
+  const actorName = await getUserNameById(actorId);
+  const normalizedContent = normalizeMentionText(content);
+  const notified = new Set();
+
+  for (const user of users) {
+    const name = String(user.name || '').trim();
+    if (!name) continue;
+    const normalizedName = normalizeMentionText(name);
+    const pattern = new RegExp(`@${escapeRegex(normalizedName)}(?![a-z0-9_])`, 'i');
+    if (!pattern.test(normalizedContent)) continue;
+    const taggedUserId = Number(user.id || 0);
+    if (!taggedUserId || notified.has(taggedUserId)) continue;
+    notified.add(taggedUserId);
+    const message = actorName
+      ? `${actorName} đã tag bạn trong một bình luận`
+      : 'Có người đã tag bạn trong một bình luận';
+    await createNotification({
+      userId: taggedUserId,
+      actorUserId: actorId || null,
+      postId,
+      commentId,
+      type: 'comment_tag',
+      message,
+    });
+  }
+}
+
 
 app.post('/posts', (req, res) => {
   const { user_id, restaurant_name, food_name, rating, content, image, price, address, lat, lng } = req.body;
@@ -902,7 +1040,7 @@ app.post('/likes', (req, res) => {
   const { user_id, post_id } = req.body;
   if (!user_id || !post_id) return res.status(400).json({ error: 'Missing user_id or post_id' });
   const sql = 'INSERT INTO likes (user_id, post_id) VALUES (?, ?)';
-  db.query(sql, [user_id, post_id], (err, result) => {
+  db.query(sql, [user_id, post_id], async (err, result) => {
     if (err) {
       // duplicate error - treat as success
       if (err.code === 'ER_DUP_ENTRY') {
@@ -910,6 +1048,20 @@ app.post('/likes', (req, res) => {
       }
       console.error('DB insert like error:', err);
       return res.status(500).json({ error: 'Database error' });
+    }
+    const actorName = await getUserNameById(user_id);
+    const post = await getPostSummary(post_id);
+    if (post && Number(post.user_id) !== Number(user_id)) {
+      const subject = [post.restaurant_name, post.food_name].filter(Boolean).join(' - ');
+      await createNotification({
+        userId: post.user_id,
+        actorUserId: user_id,
+        postId: post_id,
+        type: 'post_liked',
+        message: actorName
+          ? `${actorName} đã tim bài viết của bạn${subject ? ` về ${subject}` : ''}`
+          : 'Có người đã tim bài viết của bạn',
+      });
     }
     res.status(201).json({ id: result.insertId });
   });
@@ -1110,11 +1262,32 @@ app.post('/comments', (req, res) => {
   }
 
   const sql = 'INSERT INTO comments (post_id, user_id, parent_comment_id, content) VALUES (?, ?, ?, ?)';
-  db.query(sql, [post_id, user_id, parent_comment_id || null, content], (err, result) => {
+  db.query(sql, [post_id, user_id, parent_comment_id || null, content], async (err, result) => {
     if (err) {
       console.error('DB insert comment error:', err);
       return res.status(500).json({ error: 'Database error' });
     }
+    const actorName = await getUserNameById(user_id);
+    const post = await getPostSummary(post_id);
+    if (post && Number(post.user_id) !== Number(user_id)) {
+      const subject = [post.restaurant_name, post.food_name].filter(Boolean).join(' - ');
+      await createNotification({
+        userId: post.user_id,
+        actorUserId: user_id,
+        postId: post_id,
+        commentId: result.insertId,
+        type: 'post_commented',
+        message: actorName
+          ? `${actorName} đã bình luận về bài viết của bạn${subject ? ` về ${subject}` : ''}`
+          : 'Có người đã bình luận về bài viết của bạn',
+      });
+    }
+    await notifyTaggedUsers({
+      content,
+      actorUserId: user_id,
+      postId: post_id,
+      commentId: result.insertId,
+    });
     res.status(201).json({ id: result.insertId });
   });
 });
@@ -1134,6 +1307,95 @@ app.delete('/comments/:id', (req, res) => {
       return res.status(404).json({ error: 'Comment not found or not owned by user' });
     }
     res.json({ success: true });
+  });
+});
+
+app.get('/notifications', (req, res) => {
+  const userId = req.query.user_id || req.get('x-user-id');
+  if (!userId) return res.status(400).json({ error: 'Missing user_id' });
+
+  const sql = `
+    SELECT n.*, u.name AS actor_name, u.avatar AS actor_avatar
+    FROM notifications n
+    LEFT JOIN users u ON n.actor_user_id = u.id
+    WHERE n.user_id = ?
+    ORDER BY n.created_at DESC, n.id DESC
+    LIMIT 100
+  `;
+  db.query(sql, [userId], (err, results) => {
+    if (err) {
+      console.error('DB select notifications error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+    res.json(results || []);
+  });
+});
+
+app.get('/notifications/unread_count', (req, res) => {
+  const userId = req.query.user_id || req.get('x-user-id');
+  if (!userId) return res.status(400).json({ error: 'Missing user_id' });
+  db.query(
+    'SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0',
+    [userId],
+    (err, results) => {
+      if (err) {
+        console.error('DB notification unread count error:', err);
+        return res.status(500).json({ error: 'Database error' });
+      }
+      res.json({ count: results && results[0] ? Number(results[0].count || 0) : 0 });
+    }
+  );
+});
+
+app.post('/notifications/read_all', (req, res) => {
+  const userId = req.body.user_id || req.query.user_id || req.get('x-user-id');
+  if (!userId) return res.status(400).json({ error: 'Missing user_id' });
+  db.query('UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0', [userId], (err, result) => {
+    if (err) {
+      console.error('DB read-all notifications error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+    res.json({ success: true, affected: result.affectedRows || 0 });
+  });
+});
+
+app.post('/notifications/:id/read', (req, res) => {
+  const userId = req.body.user_id || req.query.user_id || req.get('x-user-id');
+  const id = req.params.id;
+  if (!userId) return res.status(400).json({ error: 'Missing user_id' });
+  db.query('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?', [id, userId], (err, result) => {
+    if (err) {
+      console.error('DB read notification error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+    res.json({ success: true, affected: result.affectedRows || 0 });
+  });
+});
+
+app.post('/shares', (req, res) => {
+  const { user_id, post_id } = req.body || {};
+  if (!user_id || !post_id) return res.status(400).json({ error: 'Missing user_id or post_id' });
+
+  db.query('INSERT INTO shares (user_id, post_id) VALUES (?, ?)', [user_id, post_id], async (err, result) => {
+    if (err) {
+      console.error('DB insert share error:', err);
+      return res.status(500).json({ error: 'Database error' });
+    }
+    const actorName = await getUserNameById(user_id);
+    const post = await getPostSummary(post_id);
+    if (post && Number(post.user_id) !== Number(user_id)) {
+      const subject = [post.restaurant_name, post.food_name].filter(Boolean).join(' - ');
+      await createNotification({
+        userId: post.user_id,
+        actorUserId: user_id,
+        postId: post_id,
+        type: 'post_shared',
+        message: actorName
+          ? `${actorName} đã chia sẻ bài viết của bạn${subject ? ` về ${subject}` : ''}`
+          : 'Có người đã chia sẻ bài viết của bạn',
+      });
+    }
+    res.status(201).json({ id: result.insertId });
   });
 });
 
@@ -1245,6 +1507,35 @@ const requireAdmin = (req, res, next) => {
 // Admin route to get all restaurants with aggregated sources
 app.get('/admin/restaurants', requireAdmin, (req, res) => {
   console.log('GET /admin/restaurants');
+  const { search, source, start_date, end_date } = req.query;
+  const where = [];
+  const params = [];
+
+  if (search && String(search).trim()) {
+    const q = `%${String(search).trim()}%`;
+    where.push('(r.name LIKE ? OR r.address LIKE ?)');
+    params.push(q, q);
+  }
+
+  if (source && String(source).trim()) {
+    where.push(`EXISTS (
+      SELECT 1
+      FROM restaurant_sources rsf
+      WHERE rsf.restaurant_id = r.id AND LOWER(rsf.source) = LOWER(?)
+    )`);
+    params.push(String(source).trim());
+  }
+
+  if (start_date) {
+    where.push('r.created_at >= ?');
+    params.push(String(start_date).trim());
+  }
+
+  if (end_date) {
+    where.push('r.created_at <= ?');
+    params.push(`${String(end_date).trim()} 23:59:59`);
+  }
+
   const sql = `
     SELECT
       r.id,
@@ -1252,13 +1543,15 @@ app.get('/admin/restaurants', requireAdmin, (req, res) => {
       r.address,
       GROUP_CONCAT(DISTINCT rs.source SEPARATOR ', ') AS sources,
       MAX(rs.rating) AS rating,
-      SUM(rs.total_reviews) AS total_reviews
+      SUM(rs.total_reviews) AS total_reviews,
+      r.created_at AS crawled_at
     FROM restaurants r
     LEFT JOIN restaurant_sources rs ON rs.restaurant_id = r.id
+    ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
     GROUP BY r.id, r.name, r.address
-    ORDER BY rating DESC, total_reviews DESC
+    ORDER BY r.created_at DESC, rating DESC, total_reviews DESC
   `;
-  db.query(sql, (err, results) => {
+  db.query(sql, params, (err, results) => {
     if (err) {
       console.error('DB select admin restaurants error:', err);
       return res.status(500).json({ error: 'Database error' });
@@ -1299,15 +1592,32 @@ app.get('/admin/restaurants/:id/reviews', requireAdmin, (req, res) => {
 app.post('/admin/posts/:id/approve', (req, res) => {
   const id = req.params.id;
   console.log('POST /admin/posts/' + id + '/approve');
-  db.query('UPDATE posts SET status = "approved" WHERE id = ?', [id], (err, result) => {
-    if (err) {
-      console.error('DB approve post error:', err);
+  db.query('SELECT user_id, restaurant_name, food_name FROM posts WHERE id = ? LIMIT 1', [id], (preErr, preResults) => {
+    if (preErr) {
+      console.error('DB select post before approve error:', preErr);
       return res.status(500).json({ error: 'Database error' });
     }
-    if (result.affectedRows === 0) {
+    if (!preResults || preResults.length === 0) {
       return res.status(404).json({ error: 'Post not found' });
     }
-    res.json({ success: true });
+    const post = preResults[0];
+    db.query('UPDATE posts SET status = "approved" WHERE id = ?', [id], async (err, result) => {
+      if (err) {
+        console.error('DB approve post error:', err);
+        return res.status(500).json({ error: 'Database error' });
+      }
+      if (result.affectedRows === 0) {
+        return res.status(404).json({ error: 'Post not found' });
+      }
+      const subject = [post.restaurant_name, post.food_name].filter(Boolean).join(' - ');
+      await createNotification({
+        userId: post.user_id,
+        postId: id,
+        type: 'post_approved',
+        message: `Bài viết của bạn${subject ? ` về ${subject}` : ''} đã được duyệt`,
+      });
+      res.json({ success: true });
+    });
   });
 });
 
@@ -1315,15 +1625,32 @@ app.post('/admin/posts/:id/approve', (req, res) => {
 app.post('/admin/posts/:id/reject', (req, res) => {
   const id = req.params.id;
   console.log('POST /admin/posts/' + id + '/reject');
-  db.query('UPDATE posts SET status = "rejected" WHERE id = ?', [id], (err, result) => {
-    if (err) {
-      console.error('DB reject post error:', err);
+  db.query('SELECT user_id, restaurant_name, food_name FROM posts WHERE id = ? LIMIT 1', [id], (preErr, preResults) => {
+    if (preErr) {
+      console.error('DB select post before reject error:', preErr);
       return res.status(500).json({ error: 'Database error' });
     }
-    if (result.affectedRows === 0) {
+    if (!preResults || preResults.length === 0) {
       return res.status(404).json({ error: 'Post not found' });
     }
-    res.json({ success: true });
+    const post = preResults[0];
+    db.query('UPDATE posts SET status = "rejected" WHERE id = ?', [id], async (err, result) => {
+      if (err) {
+        console.error('DB reject post error:', err);
+        return res.status(500).json({ error: 'Database error' });
+      }
+      if (result.affectedRows === 0) {
+        return res.status(404).json({ error: 'Post not found' });
+      }
+      const subject = [post.restaurant_name, post.food_name].filter(Boolean).join(' - ');
+      await createNotification({
+        userId: post.user_id,
+        postId: id,
+        type: 'post_rejected',
+        message: `Bài viết của bạn${subject ? ` về ${subject}` : ''} đã bị từ chối`,
+      });
+      res.json({ success: true });
+    });
   });
 });
 
@@ -1566,6 +1893,13 @@ app.get('/stats/:what/over-time', (req, res) => {
 // Admin route to trigger crawling
 try {
   const crawler = require('./crawl');
+  let foodyCrawler = null;
+  try {
+    foodyCrawler = require('./crawl_foody');
+  } catch (foodyErr) {
+    console.warn('foody crawl helper not available:', foodyErr && foodyErr.message);
+  }
+
   app.post('/admin/crawl', requireAdmin, async (req, res) => {
     const { queries, options } = req.body || {};
     if (!Array.isArray(queries) || queries.length === 0) {
@@ -1573,7 +1907,20 @@ try {
     }
 
     try {
-      const progress = await crawler.runCrawl(queries, options || {});
+      const normalizedOptions = options || {};
+      const targetSource = String(normalizedOptions.source || 'all').toLowerCase();
+      const progress = [];
+
+      if (targetSource === 'all' || targetSource === 'google') {
+        const googleProgress = await crawler.runCrawl(queries, normalizedOptions);
+        progress.push(...googleProgress);
+      }
+
+      if ((targetSource === 'all' || targetSource === 'foody') && foodyCrawler && typeof foodyCrawler.runCrawl === 'function') {
+        const foodyProgress = await foodyCrawler.runCrawl(queries, normalizedOptions);
+        progress.push(...foodyProgress);
+      }
+
       return res.json({ success: true, progress });
     } catch (e) {
       console.error('Admin crawl error:', e);
@@ -1626,4 +1973,5 @@ app.use((req, res) => {
   console.log('Unhandled request (404):', req.method, req.originalUrl);
   res.status(404).json({ error: 'Not Found' });
 });
+
 

@@ -7,22 +7,32 @@ const CONCURRENCY = 3;
 
 // ===== DB =====
 const db = mysql.createPool({
-  host: 'localhost',
-  user: 'root',
-  password: process.env.DB_PASS,
-  database: 'do_an',
+  host: process.env.DB_HOST || 'localhost',
+  user: process.env.DB_USER || 'root',
+  password: process.env.DB_PASS || process.env.DB_PASSWORD || '101203',
+  database: process.env.DB_NAME || 'do_an',
   waitForConnections: true,
   connectionLimit: 10
 });
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+function normalizeFoodyQuery(query) {
+  return String(query || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 // ===== VALIDATE =====
 function isValid(name, address) {
   if (!name || !address) return false;
 
   const lower = name.toLowerCase();
-  const blacklist = ['foody', 'hà nội', 'địa điểm'];
+  const blacklist = ['foody', 'địa điểm'];
 
   if (
     name.length < 5 ||
@@ -97,47 +107,66 @@ async function scroll(page) {
 
 // ===== GET LINKS =====
 async function getLinks(page, query, limit) {
-  const url = `https://www.foody.vn/ha-noi/dia-diem?q=${encodeURIComponent(query)}&ss=header_search_form`;
+  const variants = [...new Set([String(query || '').trim(), normalizeFoodyQuery(query)].filter(Boolean))];
+  const collected = [];
 
-  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await sleep(2500);
+  for (const variant of variants) {
+    const url = `https://www.foody.vn/ha-noi/dia-diem?q=${encodeURIComponent(variant)}&ss=header_search_form`;
 
-  await scroll(page);
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await sleep(2500);
+    await scroll(page);
 
-  const links = await page.evaluate(() => {
-    const anchors = document.querySelectorAll('a[href*="/ha-noi/"]');
-    const result = [];
+    const links = await page.evaluate(() => {
+      const anchors = document.querySelectorAll('a[href*="/ha-noi/"]');
+      const result = [];
 
-    anchors.forEach(a => {
-      const href = (a.href || '').split('#')[0];
-      if (!href) return;
+      anchors.forEach(a => {
+        const href = (a.href || '').split('#')[0];
+        if (!href) return;
 
-      const lowered = href.toLowerCase();
-      if (
-        lowered.includes('/dia-diem') ||
-        lowered.includes('/thuong-hieu') ||
-        lowered.includes('/bo-suu-tap') ||
-        lowered.includes('/album') ||
-        lowered.includes('/binh-luan') ||
-        lowered.includes('/video') ||
-        lowered.includes('/o-dau') ||
-        lowered.includes('shopeefood')
-      ) {
-        return;
-      }
+        const lowered = href.toLowerCase();
+        if (
+          lowered.includes('/dia-diem') ||
+          lowered.includes('/thuong-hieu') ||
+          lowered.includes('/bo-suu-tap') ||
+          lowered.includes('/hinh-anh') ||
+          lowered.includes('/album') ||
+          lowered.includes('/binh-luan') ||
+          lowered.includes('/video') ||
+          lowered.includes('/o-dau') ||
+          lowered.includes('/coupon') ||
+          lowered.includes('/khuyen-mai') ||
+          lowered.includes('/su-kien') ||
+          lowered.includes('/top-thanh-vien') ||
+          lowered.includes('/khu-vuc') ||
+          lowered.includes('shopeefood')
+        ) {
+          return;
+        }
 
-      if (
-        /^https:\/\/www\.foody\.vn\/ha-noi\/[^\/?#]+$/i.test(href) ||
-        /^https:\/\/www\.foody\.vn\/ha-noi\/[^\/?#]+\-\d+$/i.test(href)
-      ) {
-        result.push(href);
-      }
+        if (
+          /^https:\/\/www\.foody\.vn\/ha-noi\/[^\/?#]+$/i.test(href) ||
+          /^https:\/\/www\.foody\.vn\/ha-noi\/[^\/?#]+\-\d+$/i.test(href)
+        ) {
+          result.push(href);
+        }
+      });
+
+      return [...new Set(result)];
     });
 
-    return [...new Set(result)];
-  });
+    for (const link of links) {
+      if (!collected.includes(link)) {
+        collected.push(link);
+      }
+      if (collected.length >= limit) {
+        return collected.slice(0, limit);
+      }
+    }
+  }
 
-  return links.slice(0, limit);
+  return collected.slice(0, limit);
 }
 
 // ===== CRAWL DETAIL =====
@@ -235,6 +264,94 @@ async function worker(browser, links) {
   await page.close();
 }
 
+async function runCrawl(queries = [], options = {}) {
+  const headless = options.headless !== undefined
+    ? options.headless
+    : (process.env.PUPPETEER_HEADLESS !== 'false');
+  const limit = options.limit || 10;
+  const progress = [];
+
+  const browser = await puppeteer.launch({
+    headless,
+    args: ['--no-sandbox', '--disable-setuid-sandbox']
+  });
+
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 900 });
+    await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36');
+
+    for (const query of queries) {
+      const item = {
+        query,
+        source: 'foody',
+        status: 'pending',
+        saved: 0,
+        skipped: 0,
+        errors: [],
+        results: [],
+      };
+
+      try {
+        const links = await getLinks(page, String(query), limit);
+        for (const link of links) {
+          try {
+            const exists = await sourceExists(link);
+            if (exists && options.skipExisting !== false) {
+              item.skipped += 1;
+              continue;
+            }
+
+            const detailPage = await browser.newPage();
+            await detailPage.setViewport({ width: 1280, height: 900 });
+            await detailPage.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36');
+
+            const data = await crawlDetail(detailPage, link);
+            await detailPage.close();
+
+            if (!data || !isValid(data.name, data.address)) {
+              item.errors.push(`Invalid data: ${link}`);
+              continue;
+            }
+
+            item.results.push({
+              ...data,
+              href: link,
+              source: 'foody',
+            });
+
+            if (!options.dryRun) {
+              const id = await saveRestaurant(data, link);
+              if (id) {
+                item.saved += 1;
+              } else {
+                item.skipped += 1;
+              }
+            } else {
+              item.saved += 1;
+            }
+
+            await sleep(600);
+          } catch (err) {
+            item.errors.push(err && err.message ? err.message : String(err));
+          }
+        }
+
+        item.status = 'done';
+      } catch (err) {
+        item.status = 'error';
+        item.errors.push(err && err.message ? err.message : String(err));
+      }
+
+      progress.push(item);
+    }
+  } finally {
+    await browser.close();
+  }
+
+  return progress;
+}
+
 // ===== CLI =====
 function arg(name) {
   const f = process.argv.find(a => a.startsWith(`--${name}=`));
@@ -284,4 +401,5 @@ if (require.main === module) {
   });
 }
 
-module.exports = { run, getLinks, crawlDetail, saveRestaurant, sourceExists };
+module.exports = { run, runCrawl, getLinks, crawlDetail, saveRestaurant, sourceExists };
+

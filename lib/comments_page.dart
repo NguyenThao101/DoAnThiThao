@@ -94,12 +94,17 @@ class _CommentsPageState extends State<CommentsPage> {
     }
   }
 
+  String? _normalizeAvatarUrl(dynamic rawAvatar) {
+    if (rawAvatar == null) return null;
+    final value = rawAvatar.toString().trim();
+    if (value.isEmpty) return null;
+    if (value.startsWith('http')) return value;
+    if (value.startsWith('/')) return '${api.baseUrl}$value';
+    return '${api.baseUrl}/uploads/$value';
+  }
+
   Widget _buildComment(dynamic comment, {int depth = 0}) {
-    final avatar = comment['user_avatar'] != null && comment['user_avatar'].toString().isNotEmpty
-        ? comment['user_avatar'].toString().startsWith('http')
-            ? comment['user_avatar']
-            : api.baseUrl + comment['user_avatar']
-        : null;
+    final avatar = _normalizeAvatarUrl(comment['user_avatar']);
     final name = comment['user_name'] ?? 'Người dùng';
     final content = comment['content'] ?? '';
     final created = comment['created_at'] ?? '';

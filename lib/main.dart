@@ -9,6 +9,7 @@ import 'login_page.dart';
 import 'create_post_page.dart';
 import 'profile_page.dart';
 import 'comments_page.dart';
+import 'notifications_page.dart';
 import 'src/prefs_stub.dart' if (dart.library.html) 'src/prefs_web.dart' as prefs;
 import 'src/event_bus.dart';
 import 'dart:async';
@@ -27,7 +28,8 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Food review',
+      title: 'eat go',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: false,
         colorSchemeSeed: const Color(0xFF6D28D9),
@@ -72,6 +74,7 @@ class _HomePageState extends State<HomePage> {
 
   // User state
   Map<String, dynamic>? _user;
+  int _notificationUnreadCount = 0;
 
   @override
   void initState() {
@@ -554,6 +557,15 @@ class _HomePageState extends State<HomePage> {
                         return;
                       }
 
+                      final currentUserId = _user != null
+                          ? (_user!['id'] is int ? _user!['id'] as int : int.tryParse(_user!['id']?.toString() ?? ''))
+                          : null;
+                      if (currentUserId != null) {
+                        try {
+                          await api.sharePost(pid, currentUserId);
+                        } catch (_) {}
+                      }
+
                       final postUrl = '${api.baseUrl}/posts/$pid';
                       final titleParts = <String>[];
                       if (restaurant.isNotEmpty) titleParts.add(restaurant);
@@ -686,14 +698,55 @@ class _HomePageState extends State<HomePage> {
         backgroundColor: colorScheme.surface,
         elevation: 0,
         surfaceTintColor: Colors.transparent,
-        title: const Text('Food review', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 0.2)),
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.lunch_dining_rounded, color: colorScheme.primary),
+            const SizedBox(width: 8),
+            Text(
+              'eat go',
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0,
+                color: colorScheme.onSurface,
+              ),
+            ),
+          ],
+        ),
         centerTitle: true,
         actions: [
           IconButton(icon: const Icon(Icons.add_box_outlined), onPressed: () async {
             await Navigator.of(context).push(MaterialPageRoute(builder: (_) => CreatePostPage()));
             _refreshPosts();
           }),
-          IconButton(icon: const Icon(Icons.favorite_border), onPressed: () {}),
+          Stack(
+            alignment: Alignment.topRight,
+            children: [
+              IconButton(
+                icon: const Icon(Icons.notifications_none_outlined),
+                onPressed: _openNotifications,
+                tooltip: 'Thông báo',
+              ),
+              if (_notificationUnreadCount > 0)
+                Positioned(
+                  right: 8,
+                  top: 8,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: const BoxDecoration(
+                      color: Colors.red,
+                      borderRadius: BorderRadius.all(Radius.circular(999)),
+                    ),
+                    constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+                    child: Text(
+                      _notificationUnreadCount > 99 ? '99+' : '$_notificationUnreadCount',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+            ],
+          ),
           if (_user != null)
             IconButton(
               icon: const Icon(Icons.logout),
@@ -881,10 +934,70 @@ class _HomePageState extends State<HomePage> {
         setState(() {
           _user = user;
         });
+        _loadNotificationUnreadCount();
       } catch (e) {
         // Handle error if needed
       }
+    } else {
+      if (mounted) {
+        setState(() {
+          _user = null;
+          _notificationUnreadCount = 0;
+        });
+      }
     }
+  }
+
+  Future<void> _loadNotificationUnreadCount() async {
+    try {
+      if (_user == null) return;
+      final userId = _user!['id'] is int ? _user!['id'] as int : int.tryParse(_user!['id']?.toString() ?? '');
+      if (userId == null) return;
+      final count = await api.getUnreadNotificationCount(userId);
+      if (mounted) setState(() => _notificationUnreadCount = count);
+    } catch (_) {}
+  }
+
+  Future<void> _openNotifications() async {
+    await showGeneralDialog<void>(
+      context: context,
+      barrierLabel: 'Thông báo',
+      barrierDismissible: true,
+      barrierColor: Colors.black.withValues(alpha: 0.18),
+      transitionDuration: const Duration(milliseconds: 180),
+      pageBuilder: (context, animation, secondaryAnimation) {
+        return SafeArea(
+          child: Align(
+            alignment: Alignment.topRight,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 12, right: 12, left: 12),
+              child: SizedBox(
+                width: 390,
+                height: 520,
+                child: NotificationsPanel(
+                  compact: true,
+                  onClose: () => Navigator.of(context).pop(),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      transitionBuilder: (context, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+        return FadeTransition(
+          opacity: curved,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0.08, -0.04),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+    await _loadNotificationUnreadCount();
   }
 
   Future<void> _logout() async {
@@ -904,6 +1017,7 @@ class _HomePageState extends State<HomePage> {
       await prefs.prefsRemove('avatar');
       setState(() {
         _user = null;
+        _notificationUnreadCount = 0;
       });
       // Optionally refresh posts or navigate
       _refreshPosts();

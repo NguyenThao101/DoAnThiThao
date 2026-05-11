@@ -8,6 +8,7 @@ import 'src/prefs_stub.dart' if (dart.library.html) 'src/prefs_web.dart' as pref
 import 'dart:convert';
 
 enum _AdminNav {
+  home,
   dashboard,
   manage,
   restaurants,
@@ -42,17 +43,18 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
 
   final TextEditingController _restaurantQueryController = TextEditingController();
   final TextEditingController _crawlQueriesController = TextEditingController();
-  bool _fetchPlaceLoading = false;
   bool _crawlLoading = false;
-  String? _lastFetchPlaceResult;
   List<Map<String, dynamic>> _crawlTableRows = [];
   String _crawlSourceFilter = 'Tat ca';
+  String _crawlRunSource = 'all';
+  String _restaurantSourceFilter = 'all';
+  DateTime? _restaurantStartDate;
+  DateTime? _restaurantEndDate;
+  int _restaurantRowsPerPage = PaginatedDataTable.defaultRowsPerPage;
+  int _restaurantSortColumnIndex = 0;
+  bool _restaurantSortAscending = false;
 
   Future<List<dynamic>>? _restaurantsFuture;
-  List<dynamic>? _restaurants;
-  int? _selectedRestaurantId;
-  String? _selectedRestaurantName;
-  Future<List<dynamic>>? _restaurantReviewsFuture;
 
   static const double _sidebarBreakpoint = 900;
   static const double _sidebarWidth = 268;
@@ -117,12 +119,51 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
     setState(() {});
     }
 
-    void _loadRestaurants() {
-    _restaurantsFuture = api.getAdminRestaurants(userId: _adminUserId);
-    _selectedRestaurantId = null;
-    _selectedRestaurantName = null;
-    _restaurantReviewsFuture = null;
+  void _loadRestaurants() {
+    _restaurantsFuture = api.getAdminRestaurants(
+      userId: _adminUserId,
+      search: _restaurantQueryController.text.trim().isEmpty ? null : _restaurantQueryController.text.trim(),
+      source: _restaurantSourceFilter,
+      startDate: _restaurantStartDate,
+      endDate: _restaurantEndDate,
+    );
     setState(() {});
+  }
+
+  Future<void> _selectRestaurantStartDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _restaurantStartDate ?? DateTime.now(),
+      firstDate: DateTime(2000),
+      lastDate: _restaurantEndDate ?? DateTime.now(),
+    );
+    if (picked != null) {
+      setState(() => _restaurantStartDate = picked);
+      _loadRestaurants();
+    }
+  }
+
+  Future<void> _selectRestaurantEndDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _restaurantEndDate ?? DateTime.now(),
+      firstDate: _restaurantStartDate ?? DateTime(2000),
+      lastDate: DateTime.now(),
+    );
+    if (picked != null) {
+      setState(() => _restaurantEndDate = picked);
+      _loadRestaurants();
+    }
+  }
+
+  void _clearRestaurantFilters() {
+    _restaurantQueryController.clear();
+    setState(() {
+      _restaurantSourceFilter = 'all';
+      _restaurantStartDate = null;
+      _restaurantEndDate = null;
+    });
+    _loadRestaurants();
   }
 
   Future<void> _openRestaurantReviewsDialog({required int restaurantId, required String restaurantName}) async {
@@ -130,10 +171,6 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Thiếu thông tin admin')));
       return;
     }
-    _selectedRestaurantId = restaurantId;
-    _selectedRestaurantName = restaurantName;
-    setState(() {});
-
     final reviewsFuture = api.getAdminRestaurantReviews(userId: _adminUserId!, restaurantId: restaurantId);
 
     await showDialog<void>(
@@ -298,30 +335,6 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _runFetchPlace() async {
-    final q = _restaurantQueryController.text.trim();
-    if (q.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Nhập tên hoặc địa chỉ địa điểm')));
-      return;
-    }
-    if (_adminUserId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Thiếu thông tin admin')));
-      return;
-    }
-    setState(() {
-      _fetchPlaceLoading = true;
-      _lastFetchPlaceResult = null;
-    });
-    try {
-      final res = await api.adminFetchPlace(userId: _adminUserId!, query: q);
-      setState(() => _lastFetchPlaceResult = const JsonEncoder.withIndent('  ').convert(res));
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã lấy và lưu địa điểm')));
-    } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-    } finally {
-      if (mounted) setState(() => _fetchPlaceLoading = false);
-    }
-  }
 
   Future<void> _runCrawl() async {
     final raw = _crawlQueriesController.text.trim();
@@ -340,7 +353,11 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
       _crawlSourceFilter = 'Tat ca';
     });
     try {
-      final res = await api.adminCrawl(userId: _adminUserId!, queries: queries);
+      final res = await api.adminCrawl(
+        userId: _adminUserId!,
+        queries: queries,
+        options: {'source': _crawlRunSource},
+      );
       setState(() {
         _crawlTableRows = _extractCrawlRows(res);
       });
@@ -354,10 +371,12 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
 
   String _titleForNav(_AdminNav n) {
     switch (n) {
+      case _AdminNav.home:
+        return 'Trang chủ';
       case _AdminNav.dashboard:
         return 'Dashboard';
       case _AdminNav.manage:
-        return 'Quản lý người dùng & bài viết';
+        return 'Quản lí bài viết';
       case _AdminNav.restaurants:
         return 'Restaurants';
       case _AdminNav.chatbot:
@@ -368,6 +387,10 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
   }
 
   void _selectNav(_AdminNav n) {
+    if (n == _AdminNav.home) {
+      _goToUserHome();
+      return;
+    }
     setState(() => _nav = n);
     if (n == _AdminNav.manage) {
       _loadPosts();
@@ -397,16 +420,12 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Text('MENU', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant)),
-            ),
-            const SizedBox(height: 6),
-            _navTile(context, _AdminNav.dashboard, Icons.home_rounded, '🏠', 'Dashboard'),
-            _navTile(context, _AdminNav.manage, Icons.manage_accounts_rounded, '📋', 'Quản lý người dùng & bài viết'),
-            _navTile(context, _AdminNav.restaurants, Icons.restaurant_menu_rounded, '🍽', 'Restaurants'),
-            _navTile(context, _AdminNav.chatbot, Icons.smart_toy_outlined, '🤖', 'Chatbot Test'),
-            _navTile(context, _AdminNav.crawler, Icons.settings_suggest_rounded, '⚙️', 'Crawler'),
+            _navTile(context, _AdminNav.home, Icons.home_work_rounded, 'Trang chủ'),
+            _navTile(context, _AdminNav.dashboard, Icons.dashboard_rounded, 'Dashboard'),
+            _navTile(context, _AdminNav.manage, Icons.article_rounded, 'Quản lí bài viết'),
+            _navTile(context, _AdminNav.restaurants, Icons.restaurant_menu_rounded, 'Restaurants'),
+            _navTile(context, _AdminNav.chatbot, Icons.smart_toy_outlined, 'Chatbot Test'),
+            _navTile(context, _AdminNav.crawler, Icons.settings_suggest_rounded, 'Crawler'),
             const Spacer(),
             const Divider(height: 1),
             ListTile(
@@ -421,7 +440,7 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
     );
   }
 
-  Widget _navTile(BuildContext context, _AdminNav nav, IconData icon, String emoji, String label) {
+  Widget _navTile(BuildContext context, _AdminNav nav, IconData icon, String label) {
     final selected = _nav == nav;
     final cs = Theme.of(context).colorScheme;
     return Padding(
@@ -441,8 +460,6 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
             child: Row(
               children: [
-                Text(emoji, style: const TextStyle(fontSize: 18)),
-                const SizedBox(width: 8),
                 Icon(icon, size: 22, color: selected ? cs.onPrimaryContainer : cs.onSurface),
                 const SizedBox(width: 10),
                 Expanded(
@@ -464,6 +481,8 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
 
   Widget _buildMainBody() {
     switch (_nav) {
+      case _AdminNav.home:
+        return _buildDashboard();
       case _AdminNav.dashboard:
         return _buildDashboard();
       case _AdminNav.manage:
@@ -656,36 +675,39 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
                           const SizedBox(height: 4),
                           Text('Người đăng: $userName'),
                           Text('Trạng thái: $status'),
-                          if (post['image'] != null && post['image'].toString().isNotEmpty) ...[
+                          if (_parseImageUrls(post['image']).isNotEmpty) ...[
                             const SizedBox(height: 8),
                             Builder(
                               builder: (context) {
-                                final rawImage = post['image'].toString();
-                                List<String> imageUrls = [];
-                                try {
-                                  final decoded = json.decode(rawImage);
-                                  if (decoded is List) {
-                                    imageUrls = decoded.map((s) => s.toString()).toList();
-                                  } else if (decoded is String) {
-                                    imageUrls = [decoded];
-                                  } else {
-                                    imageUrls = [rawImage];
-                                  }
-                                } catch (e) {
-                                  if (rawImage.contains(',')) {
-                                    imageUrls = rawImage.split(',').map((s) => s.trim()).toList();
-                                  } else {
-                                    imageUrls = [rawImage];
-                                  }
-                                }
+                                final imageUrls = _parseImageUrls(post['image']);
                                 if (imageUrls.isEmpty) return const SizedBox.shrink();
-                                var u = imageUrls[0];
-                                if (!u.startsWith('http')) {
-                                  u = u.startsWith('/') ? '${api.baseUrl}$u' : '${api.baseUrl}/$u';
-                                }
-                                return ClipRRect(
-                                  borderRadius: BorderRadius.circular(10),
-                                  child: Image.network(u, height: 120, width: double.infinity, fit: BoxFit.cover),
+
+                                return SizedBox(
+                                  height: 120,
+                                  child: ListView.separated(
+                                    scrollDirection: Axis.horizontal,
+                                    itemCount: imageUrls.length,
+                                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                                    itemBuilder: (context, imageIndex) {
+                                      final imageUrl = imageUrls[imageIndex];
+                                      return ClipRRect(
+                                        borderRadius: BorderRadius.circular(10),
+                                        child: Image.network(
+                                          imageUrl,
+                                          width: 160,
+                                          height: 120,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, __, ___) => Container(
+                                            width: 160,
+                                            height: 120,
+                                            color: Colors.grey.shade200,
+                                            alignment: Alignment.center,
+                                            child: const Icon(Icons.broken_image_outlined),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
                                 );
                               },
                             ),
@@ -782,49 +804,74 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Thêm / cập nhật nhà hàng từ Google Places (backend cần cấu hình API).',
-            style: TextStyle(color: cs.onSurfaceVariant, height: 1.35),
-          ),
-          const SizedBox(height: 16),
-          TextField(
-            controller: _restaurantQueryController,
-            decoration: InputDecoration(
-              labelText: 'Tên hoặc địa chỉ địa điểm',
-              hintText: 'Ví dụ: Phở Thìn Lò Đúc',
-              prefixIcon: const Icon(Icons.place_outlined),
-              filled: true,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-            ),
-          ),
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            onPressed: _fetchPlaceLoading ? null : _runFetchPlace,
-            icon: _fetchPlaceLoading
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                : const Icon(Icons.cloud_download_rounded),
-            label: Text(_fetchPlaceLoading ? 'Đang xử lý...' : 'Lấy & lưu vào DB'),
-          ),
-          if (_lastFetchPlaceResult != null) ...[
-            const SizedBox(height: 16),
-            Text('Kết quả', style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerHighest.withOpacity(0.5),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.black.withOpacity(0.06)),
-              ),
-              child: SelectableText(_lastFetchPlaceResult!, style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
-            ),
-          ],
-          const SizedBox(height: 24),
-          Text(
-            'Danh sách quán ăn',
+            'Danh sach quan an',
             style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 12),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: [
+              SizedBox(
+                width: 320,
+                child: TextField(
+                  controller: _restaurantQueryController,
+                  onSubmitted: (_) => _loadRestaurants(),
+                  decoration: InputDecoration(
+                    labelText: 'Tim kiem',
+                    hintText: 'Ten quan hoac dia chi',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: IconButton(
+                      onPressed: _loadRestaurants,
+                      icon: const Icon(Icons.arrow_forward_rounded),
+                    ),
+                    filled: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 180,
+                child: DropdownButtonFormField<String>(
+                  initialValue: _restaurantSourceFilter,
+                  decoration: InputDecoration(
+                    labelText: 'Nguon',
+                    filled: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'all', child: Text('All')),
+                    DropdownMenuItem(value: 'google', child: Text('GG Map')),
+                    DropdownMenuItem(value: 'foody', child: Text('Foody')),
+                  ],
+                  onChanged: (value) {
+                    setState(() => _restaurantSourceFilter = value ?? 'all');
+                    _loadRestaurants();
+                  },
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _selectRestaurantStartDate,
+                icon: const Icon(Icons.date_range_outlined),
+                label: Text(
+                  _restaurantStartDate == null ? 'Tu ngay crawl' : DateFormat('dd/MM/yyyy').format(_restaurantStartDate!),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _selectRestaurantEndDate,
+                icon: const Icon(Icons.event_outlined),
+                label: Text(
+                  _restaurantEndDate == null ? 'Den ngay crawl' : DateFormat('dd/MM/yyyy').format(_restaurantEndDate!),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _clearRestaurantFilters,
+                icon: const Icon(Icons.filter_alt_off_outlined),
+                label: const Text('Xoa loc'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
           FutureBuilder<List<dynamic>>(
             future: _restaurantsFuture,
             builder: (context, snapshot) {
@@ -832,70 +879,79 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
                 return const Center(child: CircularProgressIndicator());
               }
               if (snapshot.hasError) {
-                return Center(child: Text('Lỗi: ${snapshot.error}'));
+                return Center(child: Text('Loi: ${snapshot.error}'));
               }
-              final restaurants = snapshot.data ?? [];
+              final restaurants = (snapshot.data ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
               if (restaurants.isEmpty) {
-                return const Center(child: Text('Không có quán ăn nào'));
+                return const Center(child: Text('Khong co quan an nao'));
               }
+              final source = _RestaurantTableSource(
+                rows: restaurants,
+                onOpenReviews: (restaurantId, restaurantName) => _openRestaurantReviewsDialog(
+                  restaurantId: restaurantId,
+                  restaurantName: restaurantName,
+                ),
+                onCreatePost: _createPostFromRestaurant,
+              );
               return Container(
                 decoration: BoxDecoration(
                   color: cs.surfaceContainerHighest.withOpacity(0.3),
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: Colors.black.withOpacity(0.06)),
                 ),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: DataTable(
-                    headingRowColor: WidgetStatePropertyAll(cs.surfaceContainerHigh),
-                    columns: const [
-                      DataColumn(label: Text('ID')),
-                      DataColumn(label: Text('Tên quán')),
-                      DataColumn(label: Text('Nguồn')),
-                      DataColumn(label: Text('Rating')),
-                      DataColumn(label: Text('Tổng đánh giá')),
-                      DataColumn(label: Text('Xem review')),
-                      DataColumn(label: Text('Tạo bài viết')),
-                    ],
-                    rows: restaurants.map((r) {
-                      final id = r['id']?.toString() ?? 'N/A';
-                      final idInt = int.tryParse(id);
-                      final name = r['name']?.toString() ?? 'N/A';
-                      final sources = r['sources']?.toString() ?? 'N/A';
-                      final rating = r['rating']?.toString() ?? 'N/A';
-                      final totalReviews = r['total_reviews']?.toString() ?? 'N/A';
-                      return DataRow(
-                        selected: idInt != null && _selectedRestaurantId == idInt,
-                        cells: [
-                          DataCell(Text(id)),
-                          DataCell(SizedBox(width: 200, child: Text(name))),
-                          DataCell(SizedBox(width: 150, child: Text(sources))),
-                          DataCell(Text(rating)),
-                          DataCell(Text(totalReviews)),
-                          DataCell(
-                            FilledButton.tonal(
-                              onPressed: idInt == null
-                                  ? null
-                                  : () => _openRestaurantReviewsDialog(restaurantId: idInt, restaurantName: name),
-                              child: const Text('Xem review'),
-                            ),
-                          ),
-                          DataCell(
-                            FilledButton(
-                              onPressed: () => _createPostFromRestaurant(r),
-                              child: const Text('Tạo bài viết'),
-                            ),
-                          ),
-                        ],
-                      );
-                    }).toList(),
-                  ),
+                child: PaginatedDataTable(
+                  header: Text('Tong so quan: ' + restaurants.length.toString()),
+                  rowsPerPage: _restaurantRowsPerPage > restaurants.length && restaurants.isNotEmpty ? restaurants.length : _restaurantRowsPerPage,
+                  availableRowsPerPage: const [5, 10, 20, 50],
+                  onRowsPerPageChanged: (value) {
+                    if (value == null) return;
+                    setState(() => _restaurantRowsPerPage = value);
+                  },
+                  sortColumnIndex: _restaurantSortColumnIndex,
+                  sortAscending: _restaurantSortAscending,
+                  columns: [
+                    DataColumn(
+                      label: const Text('ID'),
+                      onSort: (index, ascending) {
+                        setState(() {
+                          _restaurantSortColumnIndex = index;
+                          _restaurantSortAscending = ascending;
+                          restaurants.sort((a, b) => _compareValues(a['id'], b['id'], ascending));
+                        });
+                      },
+                    ),
+                    DataColumn(
+                      label: const Text('Ten quan'),
+                      onSort: (index, ascending) {
+                        setState(() {
+                          _restaurantSortColumnIndex = index;
+                          _restaurantSortAscending = ascending;
+                          restaurants.sort((a, b) => _compareValues(a['name'], b['name'], ascending));
+                        });
+                      },
+                    ),
+                    const DataColumn(label: Text('Nguon')),
+                    const DataColumn(label: Text('Rating')),
+                    const DataColumn(label: Text('Tong danh gia')),
+                    DataColumn(
+                      label: const Text('Thoi gian crawl'),
+                      onSort: (index, ascending) {
+                        setState(() {
+                          _restaurantSortColumnIndex = index;
+                          _restaurantSortAscending = ascending;
+                          restaurants.sort((a, b) => _compareValues(a['crawled_at'], b['crawled_at'], ascending));
+                        });
+                      },
+                    ),
+                    const DataColumn(label: Text('Xem review')),
+                    const DataColumn(label: Text('Tao bai viet')),
+                  ],
+                  source: source,
                 ),
               );
             },
           ),
           const SizedBox(height: 10),
-          
         ],
       ),
     );
@@ -939,6 +995,36 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
               filled: true,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
             ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: const [
+              DropdownMenuItem(value: 'all', child: Text('Tat ca')),
+              DropdownMenuItem(value: 'google', child: Text('GG Map')),
+              DropdownMenuItem(value: 'foody', child: Text('Foody')),
+            ].map((item) {
+              final value = item.value!;
+              final label = ((item.child as Text).data ?? value);
+              return ChoiceChip(
+                label: Text(label),
+                selected: false,
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'all', label: Text('Tat ca')),
+              ButtonSegment(value: 'google', label: Text('GG Map')),
+              ButtonSegment(value: 'foody', label: Text('Foody')),
+            ],
+            selected: {_crawlRunSource},
+            onSelectionChanged: (selection) {
+              if (selection.isEmpty) return;
+              setState(() => _crawlRunSource = selection.first);
+            },
           ),
           const SizedBox(height: 12),
           FilledButton.icon(
@@ -1094,6 +1180,85 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
     return s.isEmpty ? 'N/A' : s;
   }
 
+  String _normalizeImageUrl(String raw) {
+    var s = raw.trim();
+    if (s.isEmpty) return '';
+
+    if (s.startsWith('[') && s.endsWith(']')) {
+      final inner = s.substring(1, s.length - 1).trim();
+      if ((inner.startsWith('http://') || inner.startsWith('https://')) &&
+          !inner.contains(',')) {
+        s = inner;
+      }
+    }
+
+    try {
+      final decoded = json.decode(s);
+      if (decoded is String) {
+        var value = decoded.trim();
+        if ((value.startsWith('"') && value.endsWith('"')) ||
+            (value.startsWith("'") && value.endsWith("'"))) {
+          value = value.substring(1, value.length - 1);
+        }
+        if (value.startsWith('http')) return value;
+        if (value.startsWith('/')) return api.baseUrl + value;
+        if (!value.contains('/') &&
+            (value.contains('-upload.') ||
+                value.startsWith('upload_') ||
+                value.contains('.jpg') ||
+                value.contains('.jpeg') ||
+                value.contains('.png') ||
+                value.contains('.webp'))) {
+          return '${api.baseUrl}/uploads/$value';
+        }
+        return '${api.baseUrl}/$value';
+      }
+    } catch (_) {}
+
+    if (s.startsWith('http')) return s;
+    if (s.startsWith('/')) return api.baseUrl + s;
+    if (!s.contains('/') && (s.contains('-upload.') || s.startsWith('upload_') || s.contains('.jpg') || s.contains('.jpeg') || s.contains('.png') || s.contains('.webp'))) {
+      return '${api.baseUrl}/uploads/$s';
+    }
+    return '${api.baseUrl}/$s';
+  }
+
+  List<String> _parseImageUrls(dynamic rawImage) {
+    if (rawImage == null) return [];
+    if (rawImage is List) {
+      return rawImage
+          .map((s) => _normalizeImageUrl(s.toString()))
+          .where((s) => s.isNotEmpty)
+          .toList();
+    }
+
+    final image = rawImage.toString();
+    if (image.trim().isEmpty) return [];
+    try {
+      final decoded = json.decode(image);
+      if (decoded is List) {
+        return decoded
+            .map((s) => _normalizeImageUrl(s.toString()))
+            .where((s) => s.isNotEmpty)
+            .toList();
+      } else if (decoded is String) {
+        final url = _normalizeImageUrl(decoded);
+        return url.isEmpty ? [] : [url];
+      }
+    } catch (_) {}
+
+    if (image.contains(',')) {
+      return image
+          .split(',')
+          .map((s) => _normalizeImageUrl(s.trim()))
+          .where((s) => s.isNotEmpty)
+          .toList();
+    }
+
+    final url = _normalizeImageUrl(image);
+    return url.isEmpty ? [] : [url];
+  }
+
   List<Map<String, dynamic>> _filteredCrawlRows() {
     if (_crawlSourceFilter == 'Tat ca') return _crawlTableRows;
     return _crawlTableRows.where((row) => _cellText(row['source']) == _crawlSourceFilter).toList();
@@ -1120,12 +1285,6 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
               ),
         automaticallyImplyLeading: !wide,
         actions: [
-          TextButton.icon(
-            onPressed: _goToUserHome,
-            icon: const Icon(Icons.home_rounded),
-            label: const Text('Trang chủ'),
-            style: TextButton.styleFrom(foregroundColor: Theme.of(context).appBarTheme.foregroundColor ?? Colors.white),
-          ),
           if (wide)
             IconButton(
               icon: const Icon(Icons.logout_rounded),
@@ -1146,4 +1305,102 @@ class _AdminPageState extends State<AdminPage> with TickerProviderStateMixin {
           : _buildMainBody(),
     );
   }
+}
+
+int _compareValues(dynamic a, dynamic b, bool ascending) {
+  int result;
+  if (a == null && b == null) {
+    result = 0;
+  } else if (a == null) {
+    result = -1;
+  } else if (b == null) {
+    result = 1;
+  } else if (a is num && b is num) {
+    result = a.compareTo(b);
+  } else {
+    result = a.toString().toLowerCase().compareTo(b.toString().toLowerCase());
+  }
+  return ascending ? result : -result;
+}
+
+class _RestaurantTableSource extends DataTableSource {
+  _RestaurantTableSource({
+    required this.rows,
+    required this.onOpenReviews,
+    required this.onCreatePost,
+  });
+
+  final List<Map<String, dynamic>> rows;
+  final void Function(int restaurantId, String restaurantName) onOpenReviews;
+  final void Function(Map<String, dynamic> restaurant) onCreatePost;
+
+  String _text(dynamic value) {
+    if (value == null) return 'N/A';
+    final text = value.toString().trim();
+    return text.isEmpty ? 'N/A' : text;
+  }
+
+  String _formatTimestamp(dynamic value) {
+    if (value == null) return 'N/A';
+    final parsed = DateTime.tryParse(value.toString());
+    if (parsed == null) return _text(value);
+    return DateFormat('dd/MM/yyyy HH:mm').format(parsed.toLocal());
+  }
+
+  @override
+  DataRow? getRow(int index) {
+    if (index >= rows.length) return null;
+    final restaurant = rows[index];
+    final id = restaurant['id'] is int
+        ? restaurant['id'] as int
+        : int.tryParse(restaurant['id']?.toString() ?? '') ?? 0;
+    final name = _text(restaurant['name']);
+    final sources = _text(restaurant['sources']);
+    final rating = restaurant['rating']?.toString() ?? 'N/A';
+    final totalReviews = restaurant['total_reviews']?.toString() ?? '0';
+
+    return DataRow.byIndex(
+      index: index,
+      cells: [
+        DataCell(Text(id.toString())),
+        DataCell(
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220),
+            child: Text(name, overflow: TextOverflow.ellipsis),
+          ),
+        ),
+        DataCell(
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 150),
+            child: Text(sources, overflow: TextOverflow.ellipsis),
+          ),
+        ),
+        DataCell(Text(rating)),
+        DataCell(Text(totalReviews)),
+        DataCell(Text(_formatTimestamp(restaurant['crawled_at']))),
+        DataCell(
+          TextButton(
+            onPressed: id == 0 ? null : () => onOpenReviews(id, name),
+            child: const Text('Xem'),
+          ),
+        ),
+        DataCell(
+          FilledButton.tonalIcon(
+            onPressed: () => onCreatePost(restaurant),
+            icon: const Icon(Icons.post_add_rounded, size: 18),
+            label: const Text('Tao bai'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  bool get isRowCountApproximate => false;
+
+  @override
+  int get rowCount => rows.length;
+
+  @override
+  int get selectedRowCount => 0;
 }

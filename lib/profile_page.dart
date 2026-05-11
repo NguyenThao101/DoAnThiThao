@@ -1,4 +1,4 @@
-import 'dart:typed_data';
+﻿import 'dart:typed_data';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -50,6 +50,15 @@ class _ProfilePageState extends State<ProfilePage> {
   bool get _isViewingOtherUser => widget.viewedUserId != null;
   bool get _canEditOwnProfile => !_isViewingOtherUser;
 
+  String? _normalizeAvatarUrl(String? rawAvatar) {
+    if (rawAvatar == null) return null;
+    final value = rawAvatar.trim();
+    if (value.isEmpty) return null;
+    if (value.startsWith('http')) return value;
+    if (value.startsWith('/')) return '${_api.baseUrl}$value';
+    return '${_api.baseUrl}/uploads/$value';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -87,11 +96,7 @@ class _ProfilePageState extends State<ProfilePage> {
         _userId = int.tryParse(found?['id']?.toString() ?? '');
         _name = found?['name']?.toString();
         _email = found?['email']?.toString();
-        _avatarUrl = avatar == null || avatar.isEmpty
-            ? null
-            : (avatar.startsWith('http')
-                ? avatar
-                : (avatar.startsWith('/') ? '${_api.baseUrl}$avatar' : '${_api.baseUrl}/$avatar'));
+        _avatarUrl = _normalizeAvatarUrl(avatar);
         _postsFuture = _loadUserPosts();
       });
     } catch (_) {
@@ -102,13 +107,13 @@ class _ProfilePageState extends State<ProfilePage> {
   Future<void> _deletePost(int postId) async {
     final confirmed = await showDialog<bool>(context: context, builder: (c) {
       return AlertDialog(
-        title: Text('Xác nhận'),
-        content: Text('Bạn có muốn xóa bài đăng này?'),
+        title: Text('XÃ¡c nháº­n'),
+        content: Text('Báº¡n cÃ³ muá»‘n xÃ³a bÃ i Ä‘Äƒng nÃ y?'),
         actions: [
           TextButton(
-              onPressed: () => Navigator.of(c).pop(false), child: Text('Hủy')),
+              onPressed: () => Navigator.of(c).pop(false), child: Text('Há»§y')),
           TextButton(
-              onPressed: () => Navigator.of(c).pop(true), child: Text('Xóa')),
+              onPressed: () => Navigator.of(c).pop(true), child: Text('XÃ³a')),
         ],
       );
     });
@@ -119,16 +124,16 @@ class _ProfilePageState extends State<ProfilePage> {
     try {
       final ok = await _api.deletePost(postId, requesterId: _userId);
       if (ok) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Đã xóa bài đăng')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('ÄÃ£ xÃ³a bÃ i Ä‘Äƒng')));
         _refreshPosts();
         // notify global listeners (home feed) to refresh
         emitEvent('posts_changed');
         emitEvent('post_deleted:$postId');
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Xóa thất bại: server trả về lỗi')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('XÃ³a tháº¥t báº¡i: server tráº£ vá» lá»—i')));
       }
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Xóa thất bại: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('XÃ³a tháº¥t báº¡i: $e')));
     } finally {
       setState(() => _isDeleting = false);
     }
@@ -146,7 +151,7 @@ class _ProfilePageState extends State<ProfilePage> {
               m['id']?.toString() ?? '');
           _name = m['name']?.toString();
           _email = m['email']?.toString();
-          _avatarUrl = a; // may be null
+          _avatarUrl = _normalizeAvatarUrl(a ?? m['avatar']?.toString());
         });
         // initialize posts future once user loaded
         _postsFuture = _loadUserPosts();
@@ -189,7 +194,7 @@ class _ProfilePageState extends State<ProfilePage> {
           emitEvent('posts_changed');
 
           ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Ảnh đại diện đã được cập nhật')));
+              SnackBar(content: Text('áº¢nh Ä‘áº¡i diá»‡n Ä‘Ã£ Ä‘Æ°á»£c cáº­p nháº­t')));
           return;
         } catch (e) {
           // fallback to uploadImage if updateUserAvatar fails
@@ -217,16 +222,16 @@ class _ProfilePageState extends State<ProfilePage> {
 
         emitEvent('posts_changed');
         ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Ảnh đại diện đã được cập nhật')));
+            SnackBar(content: Text('áº¢nh Ä‘áº¡i diá»‡n Ä‘Ã£ Ä‘Æ°á»£c cáº­p nháº­t')));
       } catch (e) {
         setState(() => _isUploading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Upload thất bại: $e')));
+            SnackBar(content: Text('Upload tháº¥t báº¡i: $e')));
       }
     } catch (e) {
       setState(() => _isUploading = false);
       ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Upload thất bại: $e')));
+          SnackBar(content: Text('Upload tháº¥t báº¡i: $e')));
     }
   }
 
@@ -315,7 +320,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
   Future<void> _toggleLike(int postId) async {
     if (_userId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Vui lòng đăng nhập để thả tim')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Vui lÃ²ng Ä‘Äƒng nháº­p Ä‘á»ƒ tháº£ tim')));
       return;
     }
 
@@ -354,7 +359,7 @@ class _ProfilePageState extends State<ProfilePage> {
           _likeCounts[postId] = (_likeCounts[postId] ?? 1) - 1;
         }
       });
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Lỗi khi cập nhật tim: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Lá»—i khi cáº­p nháº­t tim: $e')));
     }
   }
 
@@ -370,7 +375,7 @@ class _ProfilePageState extends State<ProfilePage> {
     final ownerId = int.tryParse(post['user_id']?.toString() ?? '');
     if (ownerId == null || ownerId != _userId) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Bạn chỉ có thể sửa bài viết của chính mình')),
+        const SnackBar(content: Text('Báº¡n chá»‰ cÃ³ thá»ƒ sá»­a bÃ i viáº¿t cá»§a chÃ­nh mÃ¬nh')),
       );
       return;
     }
@@ -410,10 +415,10 @@ class _ProfilePageState extends State<ProfilePage> {
           if (name != null) _name = name;
         });
         emitEvent('posts_changed');
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Thông tin đã được cập nhật')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('ThÃ´ng tin Ä‘Ã£ Ä‘Æ°á»£c cáº­p nháº­t')));
       }
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Lỗi cập nhật thông tin: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Lá»—i cáº­p nháº­t thÃ´ng tin: $e')));
     }
   }
 
@@ -425,16 +430,16 @@ class _ProfilePageState extends State<ProfilePage> {
           children: [
             ListTile(
               leading: Icon(Icons.copy),
-              title: Text('Sao chép liên kết'),
+              title: Text('Sao chÃ©p liÃªn káº¿t'),
               onTap: () async {
                 await Clipboard.setData(ClipboardData(text: text));
                 Navigator.of(ctx).pop();
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Đã sao chép liên kết')));
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('ÄÃ£ sao chÃ©p liÃªn káº¿t')));
               },
             ),
             ListTile(
               leading: Icon(Icons.message),
-              title: Text('Chia sẻ qua Messenger'),
+              title: Text('Chia sáº» qua Messenger'),
               onTap: () async {
                 Navigator.of(ctx).pop();
                 final uri1 = Uri.parse('fb-messenger://share?link=${Uri.encodeComponent(text)}');
@@ -448,7 +453,7 @@ class _ProfilePageState extends State<ProfilePage> {
             ),
             ListTile(
               leading: Icon(Icons.chat),
-              title: Text('Chia sẻ qua Zalo'),
+              title: Text('Chia sáº» qua Zalo'),
               onTap: () async {
                 Navigator.of(ctx).pop();
                 final uri1 = Uri.parse('zalo://send?text=${Uri.encodeComponent(text)}');
@@ -462,7 +467,7 @@ class _ProfilePageState extends State<ProfilePage> {
             ),
             ListTile(
               leading: Icon(Icons.share),
-              title: Text('Chia sẻ khác'),
+              title: Text('Chia sáº» khÃ¡c'),
               onTap: () async {
                 Navigator.of(ctx).pop();
                 await SharePlus.instance.share(ShareParams(text: message ?? text));
@@ -478,11 +483,11 @@ class _ProfilePageState extends State<ProfilePage> {
     if (!_canEditOwnProfile) return;
     final confirmed = await showDialog<bool>(context: context, builder: (c) {
       return AlertDialog(
-        title: Text('Xác nhận'),
-        content: Text('Bạn có muốn đăng xuất?'),
+        title: Text('XÃ¡c nháº­n'),
+        content: Text('Báº¡n cÃ³ muá»‘n Ä‘Äƒng xuáº¥t?'),
         actions: [
-          TextButton(onPressed: () => Navigator.of(c).pop(false), child: Text('Hủy')),
-          TextButton(onPressed: () => Navigator.of(c).pop(true), child: Text('Đăng xuất')),
+          TextButton(onPressed: () => Navigator.of(c).pop(false), child: Text('Há»§y')),
+          TextButton(onPressed: () => Navigator.of(c).pop(true), child: Text('ÄÄƒng xuáº¥t')),
         ],
       );
     });
@@ -551,20 +556,20 @@ class _ProfilePageState extends State<ProfilePage> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Trang cá nhân'),
+        title: const Text('Trang cÃ¡ nhÃ¢n'),
         actions: [
           if (_canEditOwnProfile && _isAdmin)
             TextButton.icon(
               onPressed: _goToAdmin,
               icon: const Icon(Icons.admin_panel_settings_outlined),
-              label: const Text('Quản lí'),
+              label: const Text('Quáº£n lÃ­'),
               style: TextButton.styleFrom(foregroundColor: Theme.of(context).appBarTheme.foregroundColor ?? Colors.white),
             ),
           if (_canEditOwnProfile)
             IconButton(
             icon: const Icon(Icons.logout),
             onPressed: _canEditOwnProfile ? _logout : null,
-            tooltip: 'Đăng xuất',
+            tooltip: 'ÄÄƒng xuáº¥t',
             ),
         ],
       ),
@@ -614,7 +619,7 @@ class _ProfilePageState extends State<ProfilePage> {
                             children: [
                               Expanded(
                                 child: Text(
-                                  _name ?? 'Tên người dùng',
+                                  _name ?? 'TÃªn ngÆ°á»i dÃ¹ng',
                                   style: Theme.of(context).textTheme.titleLarge ?? const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
                                 ),
                               ),
@@ -625,11 +630,11 @@ class _ProfilePageState extends State<ProfilePage> {
                                   final controller = TextEditingController(text: _name ?? '');
                                   final newName = await showDialog<String>(context: context, builder: (c) {
                                     return AlertDialog(
-                                      title: const Text('Chỉnh sửa tên'),
-                                      content: TextField(controller: controller, decoration: const InputDecoration(hintText: 'Tên')),
+                                      title: const Text('Chá»‰nh sá»­a tÃªn'),
+                                      content: TextField(controller: controller, decoration: const InputDecoration(hintText: 'TÃªn')),
                                       actions: [
-                                        TextButton(onPressed: () => Navigator.of(c).pop(null), child: const Text('Hủy')),
-                                        TextButton(onPressed: () => Navigator.of(c).pop(controller.text.trim()), child: const Text('Lưu')),
+                                        TextButton(onPressed: () => Navigator.of(c).pop(null), child: const Text('Há»§y')),
+                                        TextButton(onPressed: () => Navigator.of(c).pop(controller.text.trim()), child: const Text('LÆ°u')),
                                       ],
                                     );
                                   });
@@ -646,35 +651,63 @@ class _ProfilePageState extends State<ProfilePage> {
                             children: [
                               Expanded(
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                                   decoration: BoxDecoration(
-                                    color: colorScheme.primary.withValues(alpha: (0.08 * 255).roundToDouble()),
-                                    borderRadius: BorderRadius.circular(999),
+                                    color: colorScheme.surface,
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(color: colorScheme.outlineVariant),
                                   ),
-                                  child: Text(
-                                    'Ngày sinh ' +
-                                        (_user != null
-                                            ? (_user!['dob']?.toString() ?? _user!['birthday']?.toString() ?? _user!['date_of_birth']?.toString() ?? 'Chưa có')
-                                            : 'Chưa có'),
-                                    style: TextStyle(color: colorScheme.primary, fontWeight: FontWeight.w600),
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.cake_outlined, size: 18, color: colorScheme.primary),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              'Ngày sinh',
+                                              style: TextStyle(
+                                                color: colorScheme.onSurfaceVariant,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              _user != null
+                                                  ? (_user!['dob']?.toString() ??
+                                                      _user!['birthday']?.toString() ??
+                                                      _user!['date_of_birth']?.toString() ??
+                                                      'Chưa có')
+                                                  : 'Chưa có',
+                                              style: TextStyle(
+                                                color: colorScheme.onSurface,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
                               if (_canEditOwnProfile)
                                 IconButton(
-                                icon: const Icon(Icons.edit_calendar_outlined, size: 18),
-                                onPressed: !_canEditOwnProfile ? null : () async {
-                                  DateTime initial = DateTime.now();
-                                  try {
-                                    final cur = _user != null ? (_user!['dob'] ?? _user!['birthday'] ?? _user!['date_of_birth']) : null;
-                                    if (cur != null) initial = DateTime.parse(cur.toString());
-                                  } catch (e) {}
-                                  final picked = await showDatePicker(context: context, initialDate: initial, firstDate: DateTime(1900), lastDate: DateTime.now());
-                                  if (picked != null) {
-                                    final dobStr = '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
-                                    await _saveUserInfo(dob: dobStr);
-                                  }
-                                },
+                                  icon: const Icon(Icons.edit_calendar_outlined, size: 18),
+                                  onPressed: !_canEditOwnProfile ? null : () async {
+                                    DateTime initial = DateTime.now();
+                                    try {
+                                      final cur = _user != null ? (_user!['dob'] ?? _user!['birthday'] ?? _user!['date_of_birth']) : null;
+                                      if (cur != null) initial = DateTime.parse(cur.toString());
+                                    } catch (e) {}
+                                    final picked = await showDatePicker(context: context, initialDate: initial, firstDate: DateTime(1900), lastDate: DateTime.now());
+                                    if (picked != null) {
+                                      final dobStr = '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+                                      await _saveUserInfo(dob: dobStr);
+                                    }
+                                  },
                                 ),
                             ],
                           ),
@@ -695,12 +728,12 @@ class _ProfilePageState extends State<ProfilePage> {
                   }
 
                   if (snapshot.hasError) {
-                    return Center(child: Text('Lỗi: ${snapshot.error}'));
+                    return Center(child: Text('Lá»—i: ${snapshot.error}'));
                   }
 
                   final posts = snapshot.data ?? [];
 
-                  if (posts.isEmpty) return Center(child: Text('Bạn chưa có bài viết nào', style: TextStyle(color: Colors.grey.shade700)));
+                  if (posts.isEmpty) return Center(child: Text('Báº¡n chÆ°a cÃ³ bÃ i viáº¿t nÃ o', style: TextStyle(color: Colors.grey.shade700)));
 
                   // fetch likes & comments for displayed posts (schedule after build to avoid async during build)
                   if (!_loadingLikes && posts.isNotEmpty) {
@@ -715,7 +748,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     itemBuilder: (context, index) {
                       final p = posts[index] as Map<String, dynamic>;
 
-                      final author = (p['user_name'] ?? 'Bạn').toString();
+                      final author = (p['user_name'] ?? 'Báº¡n').toString();
                       final restaurant = (p['restaurant_name'] ?? '').toString();
                       final food = (p['food_name'] ?? '').toString();
                       final rating = p['rating']?.toString() ?? '';
@@ -753,7 +786,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                   children: [
                                     IconButton(
                                       icon: const Icon(Icons.edit_outlined),
-                                      tooltip: 'Sửa bài viết',
+                                      tooltip: 'Sá»­a bÃ i viáº¿t',
                                       onPressed: () => _editPost(p),
                                     ),
                                     IconButton(
@@ -782,7 +815,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     if (restaurant.isNotEmpty || food.isNotEmpty)
-                                      Text('$restaurant • $food', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                      Text('$restaurant â€¢ $food', style: const TextStyle(fontWeight: FontWeight.bold)),
                                     if (rating.isNotEmpty) ...[
                                       const SizedBox(height: 6),
                                       Row(
@@ -823,10 +856,15 @@ class _ProfilePageState extends State<ProfilePage> {
                                       onPressed: () async {
                                         if (pid <= 0) return;
                                         final postUrl = '${_api.baseUrl}/posts/$pid';
+                                        if (_userId != null) {
+                                          try {
+                                            await _api.sharePost(pid, _userId!);
+                                          } catch (_) {}
+                                        }
                                         final titleParts = <String>[];
                                         if (restaurant.isNotEmpty) titleParts.add(restaurant);
                                         if (food.isNotEmpty) titleParts.add(food);
-                                        final title = titleParts.join(' • ');
+                                        final title = titleParts.join(' â€¢ ');
                                         final shareMessage = title.isNotEmpty
                                             ? '$title\n${content.isNotEmpty ? (content.length > 120 ? content.substring(0, 117) + '...' : content) + '\n' : ''}$postUrl'
                                             : postUrl;

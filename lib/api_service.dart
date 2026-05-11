@@ -415,6 +415,80 @@ class ApiService {
     }
   }
 
+  Future<int> sharePost(int postId, int userId) async {
+    final url = Uri.parse('$_baseUrl/shares');
+    print('POST request to: $url');
+    final payload = json.encode({'post_id': postId, 'user_id': userId});
+    try {
+      final response = await http.post(url, headers: {'Content-Type': 'application/json'}, body: payload).timeout(const Duration(seconds: 10));
+      if (response.statusCode == 201 || response.statusCode == 200) {
+        final decoded = json.decode(response.body) as Map<String, dynamic>;
+        return (decoded['id'] as num?)?.toInt() ?? 0;
+      } else {
+        throw Exception('HTTP ${response.statusCode}: ${response.body}');
+      }
+    } catch (e) {
+      throw Exception('KhÃ´ng thá»ƒ káº¿t ná»‘i server: $e');
+    }
+  }
+
+  Future<List<dynamic>> getNotifications(int userId) async {
+    final url = Uri.parse('$_baseUrl/notifications?user_id=$userId');
+    print('GET request to: $url');
+    try {
+      final response = await http.get(url).timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        return json.decode(response.body) as List<dynamic>;
+      } else {
+        throw Exception('HTTP ${response.statusCode}: ${response.body}');
+      }
+    } catch (e) {
+      throw Exception('KhÃ´ng thá»ƒ káº¿t ná»‘i server: $e');
+    }
+  }
+
+  Future<int> getUnreadNotificationCount(int userId) async {
+    final url = Uri.parse('$_baseUrl/notifications/unread_count?user_id=$userId');
+    print('GET request to: $url');
+    try {
+      final response = await http.get(url).timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        final decoded = json.decode(response.body) as Map<String, dynamic>;
+        return (decoded['count'] as num?)?.toInt() ?? 0;
+      } else {
+        throw Exception('HTTP ${response.statusCode}: ${response.body}');
+      }
+    } catch (e) {
+      throw Exception('KhÃ´ng thá»ƒ káº¿t ná»‘i server: $e');
+    }
+  }
+
+  Future<bool> readAllNotifications(int userId) async {
+    final url = Uri.parse('$_baseUrl/notifications/read_all');
+    print('POST request to: $url');
+    final payload = json.encode({'user_id': userId});
+    try {
+      final response = await http.post(url, headers: {'Content-Type': 'application/json'}, body: payload).timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) return true;
+      throw Exception('HTTP ${response.statusCode}: ${response.body}');
+    } catch (e) {
+      throw Exception('KhÃ´ng thá»ƒ káº¿t ná»‘i server: $e');
+    }
+  }
+
+  Future<bool> readNotification(int notificationId, int userId) async {
+    final url = Uri.parse('$_baseUrl/notifications/$notificationId/read');
+    print('POST request to: $url');
+    final payload = json.encode({'user_id': userId});
+    try {
+      final response = await http.post(url, headers: {'Content-Type': 'application/json'}, body: payload).timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) return true;
+      throw Exception('HTTP ${response.statusCode}: ${response.body}');
+    } catch (e) {
+      throw Exception('KhÃ´ng thá»ƒ káº¿t ná»‘i server: $e');
+    }
+  }
+
   // Update simple user info (name, dob). Server should accept PUT /users/:id with JSON body.
   Future<bool> updateUserInfo({required int userId, String? name, String? dob}) async {
     final uri = Uri.parse('$_baseUrl/users/$userId');
@@ -684,11 +758,30 @@ class ApiService {
   }
 
   /// GET /admin/restaurants — lấy danh sách tất cả quán ăn với nguồn, rating, tổng đánh giá.
-  Future<List<dynamic>> getAdminRestaurants({int? userId}) async {
+  Future<List<dynamic>> getAdminRestaurants({
+    int? userId,
+    String? search,
+    String? source,
+    DateTime? startDate,
+    DateTime? endDate,
+  }) async {
     if (userId == null) {
       throw Exception('Thiếu user_id admin');
     }
-    final url = Uri.parse('$_baseUrl/admin/restaurants');
+    final queryParams = <String, String>{};
+    if (search != null && search.trim().isNotEmpty) {
+      queryParams['search'] = search.trim();
+    }
+    if (source != null && source.trim().isNotEmpty && source.trim().toLowerCase() != 'all') {
+      queryParams['source'] = source.trim();
+    }
+    if (startDate != null) {
+      queryParams['start_date'] = '${startDate.year.toString().padLeft(4, '0')}-${startDate.month.toString().padLeft(2, '0')}-${startDate.day.toString().padLeft(2, '0')}';
+    }
+    if (endDate != null) {
+      queryParams['end_date'] = '${endDate.year.toString().padLeft(4, '0')}-${endDate.month.toString().padLeft(2, '0')}-${endDate.day.toString().padLeft(2, '0')}';
+    }
+    final url = Uri.parse('$_baseUrl/admin/restaurants').replace(queryParameters: queryParams.isEmpty ? null : queryParams);
     print('GET request to: $url');
     try {
       final response = await http.get(url, headers: _adminHeaders(userId)).timeout(const Duration(seconds: 10));

@@ -34,6 +34,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
   final _formKey = GlobalKey<FormState>();
   int? _currentUserId;
   String? _currentUserName;
+  String? _currentUserAvatarUrl;
   final _restaurantController = TextEditingController();
   final _addressController = TextEditingController();
   final _foodController = TextEditingController();
@@ -130,7 +131,16 @@ class _CreatePostPageState extends State<CreatePostPage> {
     if (value.isEmpty) return '';
     if (value.startsWith('http')) return value;
     if (value.startsWith('/')) return '${_api.baseUrl}$value';
-    return '${_api.baseUrl}/$value';
+    return '${_api.baseUrl}/uploads/$value';
+  }
+
+  String? _normalizeAvatarUrl(String? rawAvatar) {
+    if (rawAvatar == null) return null;
+    final value = rawAvatar.trim();
+    if (value.isEmpty) return null;
+    if (value.startsWith('http')) return value;
+    if (value.startsWith('/')) return '${_api.baseUrl}$value';
+    return '${_api.baseUrl}/uploads/$value';
   }
 
   String _normalizeInitialRating(String? raw) {
@@ -159,6 +169,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
         setState(() {
           _currentUserId = m['id'] is int ? m['id'] as int : int.tryParse(m['id']?.toString() ?? '');
           _currentUserName = m['name']?.toString() ?? m['email']?.toString();
+          _currentUserAvatarUrl = _normalizeAvatarUrl(m['avatar']?.toString());
         });
       } catch (e) {
         // ignore parse errors
@@ -420,10 +431,15 @@ class _CreatePostPageState extends State<CreatePostPage> {
                             contentPadding: EdgeInsets.zero,
                             leading: CircleAvatar(
                               backgroundColor: colorScheme.primary.withOpacity(0.12),
-                              child: Text(
-                                (_currentUserName ?? 'U').isNotEmpty ? (_currentUserName ?? 'U')[0].toUpperCase() : 'U',
-                                style: TextStyle(color: colorScheme.primary),
-                              ),
+                              backgroundImage: _currentUserAvatarUrl != null
+                                  ? NetworkImage(_currentUserAvatarUrl!)
+                                  : null,
+                              child: _currentUserAvatarUrl == null
+                                  ? Text(
+                                      (_currentUserName ?? 'U').isNotEmpty ? (_currentUserName ?? 'U')[0].toUpperCase() : 'U',
+                                      style: TextStyle(color: colorScheme.primary),
+                                    )
+                                  : null,
                             ),
                             title: Text(_currentUserName ?? 'Người dùng'),
                             subtitle: const Text('Đã đăng nhập'),
